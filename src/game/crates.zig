@@ -2,6 +2,7 @@
 const std = @import("std");
 const types = @import("types.zig");
 const units = @import("units.zig");
+const maps = @import("maps.zig");
 
 pub const CrateKind = enum {
     Cash, // +$500 credits
@@ -67,7 +68,20 @@ pub const CrateManager = struct {
         ai_factions: [2]types.Faction,
         ai_money: *[2]i32,
     ) ?CratePickupEvent {
-        // Periodic contested-map crate drops (up to 6 active at once)
+        return self.updateWithMap(dt, .DesertFury, unit_manager, player_faction, player_money, ai_factions, ai_money);
+    }
+
+    pub fn updateWithMap(
+        self: *CrateManager,
+        dt: f32,
+        map_type: types.MapType,
+        unit_manager: *units.UnitManager,
+        player_faction: types.Faction,
+        player_money: *i32,
+        ai_factions: [2]types.Faction,
+        ai_money: *[2]i32,
+    ) ?CratePickupEvent {
+        // Periodic contested-map crate drops (up to 6 active at once), always skipping obstacles/water
         self.spawn_timer -= dt;
         if (self.spawn_timer <= 0) {
             self.spawn_timer = 26.0;
@@ -77,14 +91,21 @@ pub const CrateManager = struct {
             }
             if (active_count < 6) {
                 const spots = [_][2]f32{
-                    .{ 920, 620 }, .{ 1040, 740 }, .{ 680, 480 },
-                    .{ 1120, 440 }, .{ 780, 960 }, .{ 1240, 820 },
+                    .{ 820, 685 }, .{ 1070, 740 }, .{ 560, 540 },
+                    .{ 1120, 440 }, .{ 780, 1020 }, .{ 1240, 760 },
                 };
-                const spot = spots[self.spawn_seq % spots.len];
                 const kinds = [_]CrateKind{ .Cash, .Repair, .Salvage };
-                const kind = kinds[self.spawn_seq % kinds.len];
-                self.spawn_seq += 1;
-                _ = self.spawnCrate(spot[0], spot[1], kind);
+                var attempt: usize = 0;
+                while (attempt < spots.len) : (attempt += 1) {
+                    const idx = (self.spawn_seq + attempt) % spots.len;
+                    const spot = spots[idx];
+                    if (!maps.overlapsMapObstacle(map_type, spot[0] - 24.0, spot[1] - 24.0, 48.0, 48.0, 8.0)) {
+                        const kind = kinds[self.spawn_seq % kinds.len];
+                        self.spawn_seq += 1;
+                        _ = self.spawnCrate(spot[0], spot[1], kind);
+                        break;
+                    }
+                }
             }
         }
 
@@ -161,4 +182,22 @@ test "cash, repair, and salvage crates apply bonuses on unit pickup" {
     try std.testing.expect(cm.spawnCrate(505, 500, .Salvage));
     _ = cm.update(0.1, &um, .USA, &money, .{ .China, .GLA }, &ai_money);
     try std.testing.expect(um.units[u_idx].veterancy >= 1);
+}
+
+test "crate drops avoid water and terrain obstacles on all maps" {
+    const all_maps = [_]types.MapType{ .DesertFury, .TwinRivers, .UrbanFortress };
+    for (all_maps) |mp| {
+        var cm = CrateManager.init();
+        var um = units.UnitManager.init();
+        var money: i32 = 0;
+        var ai_money = [2]i32{ 0, 0 };
+        for (0..6) |_| {
+            cm.spawn_timer = 0.0;
+            _ = cm.updateWithMap(0.1, mp, &um, .USA, &money, .{ .China, .GLA }, &ai_money);
+        }
+        try std.testing.expect(cm.count > 0);
+        for (cm.crates[0..cm.count]) |c| {
+            try std.testing.expect(!maps.overlapsMapObstacle(mp, c.x - 16.0, c.y - 16.0, 32.0, 32.0, 4.0));
+        }
+    }
 }

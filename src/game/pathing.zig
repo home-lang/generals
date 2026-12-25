@@ -2,6 +2,7 @@
 const std = @import("std");
 const types = @import("types.zig");
 const maps = @import("maps.zig");
+const buildings = @import("buildings.zig");
 
 pub const NAV_CELL_SIZE: f32 = 40.0;
 pub const NAV_COLS: usize = 50; // 50 * 40 = 2000
@@ -30,6 +31,32 @@ pub const NavGrid = struct {
                 const cx = (@as(f32, @floatFromInt(c)) + 0.5) * NAV_CELL_SIZE;
                 if (maps.overlapsMapObstacle(map_type, cx - pad, cy - pad, pad * 2.0, pad * 2.0, 0.0)) {
                     grid.blocked[r * NAV_COLS + c] = true;
+                }
+            }
+        }
+        return grid;
+    }
+
+    pub fn buildFromMapAndBuildings(map_type: types.MapType, building_manager: *const buildings.BuildingManager) NavGrid {
+        var grid = buildFromMap(map_type);
+        const bpad: f32 = 4.0;
+        for (building_manager.buildings[0..building_manager.count]) |b| {
+            if (!b.is_alive) continue;
+            const c0 = worldToCol(@max(0.0, b.x - bpad));
+            const c1 = worldToCol(@min(types.WORLD_WIDTH - 1.0, b.x + b.width + bpad));
+            const r0 = worldToRow(@max(0.0, b.y - bpad));
+            const r1 = worldToRow(@min(types.WORLD_HEIGHT - 1.0, b.y + b.height + bpad));
+            var r = r0;
+            while (r <= r1) : (r += 1) {
+                const cy = (@as(f32, @floatFromInt(r)) + 0.5) * NAV_CELL_SIZE;
+                var c = c0;
+                while (c <= c1) : (c += 1) {
+                    const cx = (@as(f32, @floatFromInt(c)) + 0.5) * NAV_CELL_SIZE;
+                    if (cx >= b.x - bpad and cx <= b.x + b.width + bpad and
+                        cy >= b.y - bpad and cy <= b.y + b.height + bpad)
+                    {
+                        grid.blocked[r * NAV_COLS + c] = true;
+                    }
                 }
             }
         }
@@ -286,6 +313,27 @@ test "A* pathfinder routes cleanly across Twin Rivers bridges around deep water"
     // Every segment of the returned path must have clear line of sight (no water crossing!)
     var px: f32 = 300;
     var py: f32 = 480;
+    for (0..count) |i| {
+        try std.testing.expect(grid.hasLineOfSight(px, py, waypoints[i][0], waypoints[i][1]));
+        px = waypoints[i][0];
+        py = waypoints[i][1];
+    }
+}
+
+test "A* pathfinder routes cleanly around live player and AI buildings" {
+    var bm = buildings.BuildingManager.init();
+    _ = bm.addBuilding(buildings.Building.create(500, 440, .WarFactory, .USA));
+    _ = bm.addBuilding(buildings.Building.create(500, 520, .WarFactory, .USA));
+    _ = bm.addBuilding(buildings.Building.create(500, 600, .WarFactory, .USA));
+
+    const grid = NavGrid.buildFromMapAndBuildings(.DesertFury, &bm);
+    try std.testing.expect(!grid.hasLineOfSight(380, 560, 720, 560));
+
+    var waypoints: [MAX_WAYPOINTS][2]f32 = undefined;
+    const count = grid.findPath(380, 560, 720, 560, &waypoints);
+    try std.testing.expect(count >= 2);
+    var px: f32 = 380;
+    var py: f32 = 560;
     for (0..count) |i| {
         try std.testing.expect(grid.hasLineOfSight(px, py, waypoints[i][0], waypoints[i][1]));
         px = waypoints[i][0];

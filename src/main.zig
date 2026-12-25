@@ -562,12 +562,16 @@ const MainState = struct {
         return state;
     }
 
+    pub fn rebuildNavGrid(self: *MainState) void {
+        self.nav_grid = game.NavGrid.buildFromMapAndBuildings(self.current_map, &self.game_state.building_manager);
+    }
+
     pub fn setupMatch(self: *MainState, faction: game.Faction, difficulty: game.Difficulty) void {
         self.difficulty = difficulty;
         self.current_map = self.menu_map;
-        self.nav_grid = game.NavGrid.buildFromMap(self.current_map);
         self.game_state = game.GameState.init();
         self.game_state.startSkirmishWithFaction(faction);
+        self.rebuildNavGrid();
 
         // Reset visual effects & combat
         self.explosion_count = 0;
@@ -620,7 +624,8 @@ const MainState = struct {
         self.derrick_manager.addDerrick(740, 210); // North tactical oil derrick
         self.derrick_manager.addDerrick(1140, 1180); // South tactical oil derrick
         _ = self.supply_manager.addPile(game.SupplyPile.create(390, 450, 4500)); // Near player base
-        _ = self.supply_manager.addPile(game.SupplyPile.create(980, 690, 6000)); // Contested center
+        const center_supply_x: f32 = if (self.current_map == .TwinRivers) 815.0 else 980.0;
+        _ = self.supply_manager.addPile(game.SupplyPile.create(center_supply_x, 690, 6000)); // Contested center (clear of river bridge!)
         _ = self.supply_manager.addPile(game.SupplyPile.create(640, 1060, 4500)); // South-west expansion
         _ = self.supply_manager.addPile(game.SupplyPile.create(1340, 1140, 4500)); // Near enemy 0 base
         _ = self.supply_manager.addPile(game.SupplyPile.create(1350, 340, 4500)); // Near enemy 1 base
@@ -629,10 +634,10 @@ const MainState = struct {
         if (self.game_state.unit_manager.addUnit(game.Unit.create(280, 370, faction, .Worker))) |idx| {
             _ = self.worker_manager.registerWorker(idx);
         }
-        if (self.game_state.unit_manager.addUnit(game.Unit.create(1450, 1020, enemies[0], .Worker))) |idx| {
+        if (self.game_state.unit_manager.addUnit(game.Unit.create(1430, 1105, enemies[0], .Worker))) |idx| {
             _ = self.worker_manager.registerWorker(idx);
         }
-        if (self.game_state.unit_manager.addUnit(game.Unit.create(1450, 310, enemies[1], .Worker))) |idx| {
+        if (self.game_state.unit_manager.addUnit(game.Unit.create(1430, 345, enemies[1], .Worker))) |idx| {
             _ = self.worker_manager.registerWorker(idx);
         }
 
@@ -641,10 +646,11 @@ const MainState = struct {
         self.victory_checker.victory_condition = self.menu_victory_mode;
         self.powers = game.GeneralsPowers.init(faction);
         self.crate_manager = game.CrateManager.init();
-        // Initial contested battlefield crates!
-        _ = self.crate_manager.spawnCrate(960, 680, .Cash);
-        _ = self.crate_manager.spawnCrate(690, 520, .Salvage);
-        _ = self.crate_manager.spawnCrate(1180, 580, .Repair);
+        // Initial contested battlefield crates (clear of all map obstacles & river!)
+        const center_crate_x: f32 = if (self.current_map == .TwinRivers) 1065.0 else 960.0;
+        _ = self.crate_manager.spawnCrate(center_crate_x, 680, .Cash);
+        _ = self.crate_manager.spawnCrate(560, 540, .Salvage);
+        _ = self.crate_manager.spawnCrate(1160, 580, .Repair);
         self.match_time = 0;
         self.units_trained = 0;
         self.enemies_destroyed = 0;
@@ -1507,6 +1513,7 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                     state.game_state.player_money += refund + queue_refund;
                     bld.is_alive = false;
                     bld.health = 0;
+                    state.rebuildNavGrid();
                     state.addExplosion(bld.centerX(), bld.centerY(), 28.0);
                     state.game_state.selected_building_index = null;
                     state.notifyEva("BUILDING SOLD", false);
@@ -1687,6 +1694,7 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                                 state.game_state.player_money += refund + q_refund;
                                 bld.is_alive = false;
                                 bld.health = 0;
+                                state.rebuildNavGrid();
                                 state.addExplosion(bld.centerX(), bld.centerY(), 28.0);
                                 state.game_state.selected_building_index = null;
                                 state.notifyEva("BUILDING SOLD", false);
@@ -2026,6 +2034,7 @@ fn updateGame(state: *MainState, dt: f32) void {
         playAudioCue(.SuperweaponImpact, state.game_state.player_faction);
         state.enemies_destroyed += ev.kills;
         state.buildings_destroyed += ev.buildings_razed;
+        if (ev.buildings_razed > 0) state.rebuildNavGrid();
     }
     updateHardAIStrike(state, dt);
 
@@ -2060,9 +2069,10 @@ fn updateGame(state: *MainState, dt: f32) void {
         }
     }
 
-    // Update battlefield crates (periodic spawns & unit pickups)
-    if (state.crate_manager.update(
+    // Update battlefield crates (periodic spawns & unit pickups, obstacle-safe!)
+    if (state.crate_manager.updateWithMap(
         dt,
+        state.current_map,
         &state.game_state.unit_manager,
         state.game_state.player_faction,
         &state.game_state.player_money,
@@ -2160,13 +2170,15 @@ fn updateHardAIStrike(state: *MainState, dt: f32) void {
                     }
                 }
             }
+            var any_bld_razed = false;
             for (state.game_state.building_manager.getBuildings()) |*b| {
                 if (!b.is_alive or b.faction == st.source_faction) continue;
                 const d = b.distanceToPoint(st.x, st.y);
                 if (d <= st.radius) {
-                    _ = b.takeDamage(160.0);
+                    if (b.takeDamage(160.0)) any_bld_razed = true;
                 }
             }
+            if (any_bld_razed) state.rebuildNavGrid();
         }
         return;
     }
@@ -2464,6 +2476,7 @@ fn updateConstruction(state: *MainState, dt: f32) void {
             _ = state.game_state.building_manager.addBuilding(
                 game.Building.create(site.x, site.y, site.building_type, site.faction),
             );
+            state.rebuildNavGrid();
             if (site.faction == state.game_state.player_faction) {
                 state.notifyEva("CONSTRUCTION COMPLETE", false);
                 playAudioCue(.ConstructionComplete, site.faction);
@@ -2558,6 +2571,7 @@ fn processCombat(state: *MainState, dt: f32) void {
                 }
             },
             .BuildingDestroyed => {
+                state.rebuildNavGrid();
                 state.addExplosion(ev.x, ev.y, ev.radius);
                 state.addCrater(ev.x, ev.y, ev.radius * 0.65);
                 if (visible) {
