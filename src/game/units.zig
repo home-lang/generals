@@ -100,7 +100,9 @@ pub const Unit = struct {
         if (dist > 2.5) {
             const desired_angle = std.math.atan2(dy, dx);
             self.angle = lerpAngle(self.angle, desired_angle, @min(1.0, dt * 10.0));
-            const move_dist = self.speed * dt;
+            const is_armored_veh = self.unit_type != .Infantry and self.unit_type != .Worker and !self.is_aircraft;
+            const dmg_speed_mult: f32 = if (is_armored_veh and self.health < self.max_health * 0.35) 0.85 else 1.0;
+            const move_dist = self.speed * dmg_speed_mult * dt;
             if (move_dist >= dist) {
                 self.x = self.target_x;
                 self.y = self.target_y;
@@ -535,4 +537,15 @@ test "ground units collide with building obstacles while aircraft fly over" {
     try std.testing.expect(!inside);
     // Helicopter remains unaffected
     try std.testing.expectApproxEqAbs(@as(f32, 220.0), mgr.units[heli_idx].x, 0.01);
+}
+
+test "critically damaged ground vehicles suffer speed penalty until repaired" {
+    var healthy = Unit.create(200, 200, .USA, .Crusader);
+    var damaged = Unit.create(200, 200, .USA, .Crusader);
+    damaged.health = damaged.max_health * 0.25;
+    healthy.moveTo(600, 200);
+    damaged.moveTo(600, 200);
+    healthy.update(1.0);
+    damaged.update(1.0);
+    try std.testing.expect(damaged.x < healthy.x - 5.0);
 }

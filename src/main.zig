@@ -3167,6 +3167,16 @@ fn processCombat(state: *MainState, dt: f32) void {
                 state.addExplosion(ev.x, ev.y, 10.0);
                 if (visible) state.spawnExplosionBurst(ev.x, ev.y, 4);
             },
+            .FlankHit => {
+                if (visible) {
+                    state.addFloatingText(ev.x, ev.y - 16, "FLANK!", 1.0, 0.72, 0.18);
+                    for (0..6) |_| {
+                        const ang = state.nextRandFloat() * std.math.pi * 2.0;
+                        const spd = 45.0 + state.nextRandFloat() * 65.0;
+                        state.spawnParticle(ev.x, ev.y, @cos(ang) * spd, @sin(ang) * spd, 3.2, 1.0, 0.78, 0.22, 0.35);
+                    }
+                }
+            },
             .UnitDestroyed => {
                 state.addExplosion(ev.x, ev.y, ev.radius);
                 state.addCrater(ev.x, ev.y, ev.radius * 0.45);

@@ -23,12 +23,14 @@ pub const Projectile = struct {
     target_unit_idx: ?usize,
     target_building_idx: ?usize,
     is_active: bool,
+    is_flank: bool = false,
     lifetime: f32,
 };
 
 pub const CombatEventKind = enum {
     WeaponFired,
     UnitHit,
+    FlankHit,
     UnitDestroyed,
     BuildingDestroyed,
     UnitPromoted,
@@ -132,6 +134,22 @@ pub const CombatSystem = struct {
             .Infantry => 0.85,
             else => 1.0,
         };
+    }
+
+    /// Authentic directional rear-armor flanking multiplier (+35% damage to armored ground vehicles hit from behind).
+    pub fn getDirectionalArmorMultiplier(attacker_x: f32, attacker_y: f32, target: *const units.Unit) f32 {
+        if (target.unit_type == .Infantry or target.unit_type == .Worker or target.is_aircraft) return 1.0;
+        const dx = target.x - attacker_x;
+        const dy = target.y - attacker_y;
+        const len = @sqrt(dx * dx + dy * dy);
+        if (len < 1.0) return 1.0;
+        const dir_x = dx / len;
+        const dir_y = dy / len;
+        const fwd_x = @cos(target.angle);
+        const fwd_y = @sin(target.angle);
+        // When attacker fires along the same direction the target is facing, the shot strikes the target's rear armor!
+        const dot = dir_x * fwd_x + dir_y * fwd_y;
+        return if (dot > 0.45) 1.35 else 1.0;
     }
 
     /// Full combat step: unit targeting (units + buildings), defense turrets, projectile flight & impact
@@ -471,6 +489,7 @@ pub const CombatSystem = struct {
         unit.attack(target_idx);
         const stats = types.getUnitStats(unit.unit_type, unit.faction);
         const mult = getDamageMultiplier(unit.unit_type, target.unit_type);
+        const armor_mult = getDirectionalArmorMultiplier(unit.x, unit.y, target);
         const proj_speed: f32 = switch (stats.projectile) {
             .Laser => 950.0,
             .Bullet => 640.0,
@@ -487,7 +506,7 @@ pub const CombatSystem = struct {
             .target_x = target.x,
             .target_y = target.y,
             .speed = proj_speed,
-            .damage = unit.damage * mult,
+            .damage = unit.damage * mult * armor_mult,
             .splash_radius = stats.splash_radius,
             .kind = stats.projectile,
             .faction = unit.faction,
@@ -495,6 +514,7 @@ pub const CombatSystem = struct {
             .target_unit_idx = target_idx,
             .target_building_idx = null,
             .is_active = true,
+            .is_flank = armor_mult > 1.05,
             .lifetime = 2.0,
         });
         self.emitEvent(.{ .kind = .WeaponFired, .x = muzzle_x, .y = muzzle_y, .radius = 6, .faction = unit.faction, .projectile_kind = stats.projectile });
@@ -627,6 +647,9 @@ pub const CombatSystem = struct {
             if (unit_manager.getUnit(t_idx)) |target| {
                 if (target.is_alive and types.areEnemies(target.faction, p.faction, player_faction, ai_allied)) {
                     const died = target.takeDamage(p.damage);
+                    if (p.is_flank) {
+                        self.emitEvent(.{ .kind = .FlankHit, .x = target.x, .y = target.y, .radius = 12, .faction = p.faction });
+                    }
                     if (died) {
                         self.emitEvent(.{ .kind = .UnitDestroyed, .x = target.x, .y = target.y, .radius = target.size * 1.15, .faction = target.faction });
                         self.creditUnitKill(p, target.unit_type, target.x, target.y, unit_manager);
@@ -901,4 +924,38 @@ test "China Horde Bonus, USA Repair Drone, and GLA Rebel Hole activate cleanly" 
     cs.step(&um, &bm, 0.1, .USA);
     try std.testing.expect(!bm.buildings[gla_bks].is_alive);
     try std.testing.expectEqual(before_gla + 2, um.aliveCountForFaction(.GLA));
+}
+
+test "directional rear-armor flanking deals 35 percent bonus damage and emits FlankHit" {
+    var cs = CombatSystem.init();
+    var um = units.UnitManager.init();
+    var bm = buildings.BuildingManager.init();
+
+    // Target tank at (300, 300) facing east (angle = 0)
+    const target_idx = um.addUnit(units.Unit.create(300, 300, .China, .Battlemaster)).?;
+    um.units[target_idx].angle = 0.0;
+
+    // Frontal shot from east (420, 300) -> 1.0x
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), CombatSystem.getDirectionalArmorMultiplier(420, 300, &um.units[target_idx]), 0.001);
+    // Rear flank shot from west (180, 300) -> 1.35x
+    try std.testing.expectApproxEqAbs(@as(f32, 1.35), CombatSystem.getDirectionalArmorMultiplier(180, 300, &um.units[target_idx]), 0.001);
+
+    // Fire a real rear-flank shot and verify FlankHit event & boosted damage
+    const flanker_idx = um.addUnit(units.Unit.create(200, 300, .USA, .Crusader)).?;
+    um.units[target_idx].hold_position = true;
+    um.units[target_idx].damage = 0; // Keep target facing east without turning
+    const hp_before = um.units[target_idx].health;
+    um.units[flanker_idx].setForcedTargetUnit(target_idx);
+
+    var saw_flank = false;
+    var step_i: usize = 0;
+    while (step_i < 12) : (step_i += 1) {
+        cs.step(&um, &bm, 0.05, .USA);
+        for (cs.events[0..cs.event_count]) |ev| {
+            if (ev.kind == .FlankHit) saw_flank = true;
+        }
+    }
+    try std.testing.expect(saw_flank);
+    const expected = um.units[flanker_idx].damage * CombatSystem.getDamageMultiplier(.Crusader, .Battlemaster) * 1.35;
+    try std.testing.expectApproxEqAbs(hp_before - expected, um.units[target_idx].health, 0.5);
 }
