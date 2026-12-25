@@ -220,6 +220,24 @@ zig build test-w3d
 - **Skirmish Modes, Maps & Doctrines**: `1v1 Duel`, `1v1v1 FFA`, and `1v2 Team` (allied AI) across **4 maps** (`Desert Fury`, `Twin Rivers`, `Urban Fortress`, and snowy `Alpine Pass` with ambient biome weather) with HQ Destroy / Total War modes, directional rear-armor flanking (`+35%` damage) & hover counter badges, killstreak callouts & match Tactical Grade (`S+`–`C`), adaptive counter-producing & crate-hunting AI, USA Repair Drones & Paladin Point-Defense Lasers, China Horde Bonus & Overlord Propaganda Aura, and GLA Vehicle Salvage & Rebel Hole pop-outs
 - **Generals Powers & HUD**: `V` (Spy Satellite recon) / `U` (Emergency Field Repair: heals friendly units `+65%` & buildings `+35%` in zone) / `B` (Faction Strike: Particle Cannon / Nuke Barrage / Scud Ambush) / `I` (Tactical Intel scoreboard) / `?` (In-game Tactical Controls overlay) / `P` or `Esc` (Pause) / `+`/`-` or top-bar speed pill (`0.5×–4×`) / `F` (Fog of War) / `M` (Mute) / `[`/`]` (Volume) / `N` (Next music track; stereo spatial panning & off-screen attenuation on combat SFX)
 
+### Online Multiplayer (Powered by Home Runtime)
+
+Play live PvP (`1v1 PvP`, `1v1v1 FFA`), `2v1 Co-op vs AI`, or instant Solo Skirmish directly in the browser via the authoritative 20 Hz Home Runtime WebSocket server:
+
+```bash
+# Start the Home Runtime multiplayer server (serves marketing site at / and web RTS at /play)
+./scripts/play-online.sh
+
+# Or run directly with the Home runtime
+home online/server.ts
+
+# Run the automated Home Runtime multiplayer E2E test suite
+home online/server.test.ts
+```
+
+- **Server & Authoritative Sim**: `online/server.ts` + `online/sim.ts` (20 Hz simulation tick, 4-letter shareable Room Codes, Live Room Browser, Spectator mode, in-room & in-match chat, directional rear-armor flanking, Patrol, Supply Logistics upgrades, all 3 Generals Powers, and server-side AI).
+- **60 FPS Web Client**: `online/client/` (HTML5 Canvas renderer, full RTS mouse & keyboard controls, minimap orders, interactive squad filter chips, and procedural Web Audio stereo SFX).
+
 ### Marketing Site & App Icon
 
 - Static marketing site in `docs/` (`docs/index.html`, `docs/styles.css`, `docs/app.js`, and bespoke key art under `docs/images/`) featuring dark/light themes, interactive faction dossiers, and command reference.
