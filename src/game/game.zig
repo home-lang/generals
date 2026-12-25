@@ -12,6 +12,7 @@ pub const resources = @import("resources.zig");
 pub const construction = @import("construction.zig");
 pub const victory = @import("victory.zig");
 pub const powers = @import("powers.zig");
+pub const crates = @import("crates.zig");
 
 // Re-export commonly used types at top level
 pub const WORLD_WIDTH = types.WORLD_WIDTH;
@@ -71,6 +72,9 @@ pub const VictoryCondition = victory.VictoryCondition;
 pub const GeneralsPowers = powers.GeneralsPowers;
 pub const PowerKind = powers.PowerKind;
 
+pub const CrateManager = crates.CrateManager;
+pub const CrateKind = crates.CrateKind;
+
 test {
     _ = types;
     _ = units;
@@ -83,4 +87,5 @@ test {
     _ = construction;
     _ = victory;
     _ = powers;
+    _ = crates;
 }

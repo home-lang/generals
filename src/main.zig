@@ -375,9 +375,10 @@ const MainState = struct {
     // Construction
     construction_manager: game.ConstructionManager,
 
-    // Victory conditions & Generals Powers
+    // Victory conditions, Generals Powers & Crates
     victory_checker: game.VictoryChecker,
     powers: game.GeneralsPowers,
+    crate_manager: game.CrateManager,
 
     // Timing
     is_running: bool,
@@ -433,6 +434,7 @@ const MainState = struct {
             .construction_manager = game.ConstructionManager.init(),
             .victory_checker = game.VictoryChecker.init(),
             .powers = game.GeneralsPowers.init(.USA),
+            .crate_manager = game.CrateManager.init(),
             .is_running = true,
             .frame_count = 0,
         };
@@ -501,6 +503,11 @@ const MainState = struct {
         self.construction_manager = game.ConstructionManager.init();
         self.victory_checker = game.VictoryChecker.init();
         self.powers = game.GeneralsPowers.init(faction);
+        self.crate_manager = game.CrateManager.init();
+        // Initial contested battlefield crates!
+        _ = self.crate_manager.spawnCrate(960, 680, .Cash);
+        _ = self.crate_manager.spawnCrate(690, 520, .Salvage);
+        _ = self.crate_manager.spawnCrate(1180, 580, .Repair);
         self.match_time = 0;
         self.units_trained = 0;
         self.enemies_destroyed = 0;
@@ -1465,6 +1472,27 @@ fn updateGame(state: *MainState, dt: f32) void {
     // Update construction
     updateConstruction(state, dt);
 
+    // Update battlefield crates (periodic spawns & unit pickups)
+    if (state.crate_manager.update(
+        dt,
+        &state.game_state.unit_manager,
+        state.game_state.player_faction,
+        &state.game_state.player_money,
+        .{ state.ai_enemies[0].faction, state.ai_enemies[1].faction },
+        &state.ai_money,
+    )) |pickup| {
+        if (pickup.faction == state.game_state.player_faction) {
+            const msg: []const u8 = switch (pickup.kind) {
+                .Cash => "SUPPLY CRATE COLLECTED: +$500!",
+                .Repair => "REPAIR CRATE: SQUAD RESTORED!",
+                .Salvage => "SALVAGE CRATE: UNIT PROMOTED!",
+            };
+            state.notifyEva(msg, false);
+            playAudioCue(.UnitPromoted, state.game_state.player_faction);
+            state.addOrderMarker(pickup.x, pickup.y, false);
+        }
+    }
+
     // Update victory conditions & end music
     state.victory_checker.update(dt, &state.game_state.building_manager, &state.game_state.unit_manager, state.game_state.player_faction);
     if (state.victory_checker.isGameOver() and !state.played_end_music) {
@@ -1775,6 +1803,9 @@ fn processCombat(state: *MainState, dt: f32) void {
                 } else {
                     state.enemies_destroyed += 1;
                     state.powers.onEnemyKilled(2.5);
+                    if (state.enemies_destroyed % 4 == 0) {
+                        _ = state.crate_manager.spawnCrate(ev.x, ev.y, .Salvage);
+                    }
                 }
             },
             .BuildingDestroyed => {
@@ -1786,6 +1817,7 @@ fn processCombat(state: *MainState, dt: f32) void {
                 } else {
                     state.buildings_destroyed += 1;
                     state.powers.onEnemyKilled(6.0);
+                    _ = state.crate_manager.spawnCrate(ev.x, ev.y, .Cash);
                 }
                 if (state.game_state.selected_building_index) |sel_idx| {
                     if (state.game_state.building_manager.getBuildingConst(sel_idx)) |b| {
@@ -1912,8 +1944,9 @@ fn renderGame(renderer: *SpriteRenderer, state: *const MainState) void {
     // Terrain
     renderTerrain(renderer, &ctx, state);
 
-    // Supply piles
+    // Supply piles & collectible crates
     renderSupplyPiles(renderer, &ctx, state);
+    renderCrates(renderer, &ctx, state);
 
     // Construction sites
     renderConstructionSites(renderer, &ctx, state);
@@ -2242,6 +2275,33 @@ fn renderSupplyPiles(renderer: *SpriteRenderer, ctx: *RenderContext, state: *con
             sprite_renderer_draw_rect(renderer, ctx, sx - 2, sy - 10, 4, 20, 0.5, 0.3, 0.2, 0.5);
             drawTextCentered(renderer, ctx, sx, sy - pile_size / 2 - 16, "EMPTY", 1.15, 0.75, 0.35, 0.3, 0.9);
         }
+    }
+}
+
+fn renderCrates(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
+    const pulse: f32 = 0.65 + 0.35 * @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.14);
+    for (state.crate_manager.crates[0..state.crate_manager.count]) |c| {
+        if (!c.is_active) continue;
+        if (state.fog_enabled and !state.fog_of_war.isExplored(c.x, c.y)) continue;
+
+        const sx = state.worldToScreenX(c.x);
+        const sy = state.worldToScreenY(c.y);
+        if (sx < -40 or sx > state.viewport_w + 40 or sy < -40 or sy > state.viewport_h + 40) continue;
+
+        const col: [3]f32 = switch (c.kind) {
+            .Cash => .{ 1.0, 0.84, 0.18 },
+            .Repair => .{ 0.2, 0.92, 0.38 },
+            .Salvage => .{ 0.92, 0.38, 0.95 },
+        };
+        const glyph: []const u8 = switch (c.kind) {
+            .Cash => "$",
+            .Repair => "+",
+            .Salvage => "*",
+        };
+        sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, 16.0, col[0], col[1], col[2], pulse * 0.75);
+        sprite_renderer_draw_rect(renderer, ctx, sx - 10, sy - 10, 20, 20, col[0] * 0.45, col[1] * 0.45, col[2] * 0.45, 0.95);
+        sprite_renderer_draw_rect(renderer, ctx, sx - 8, sy - 8, 16, 16, col[0], col[1], col[2], 1.0);
+        drawTextCentered(renderer, ctx, sx, sy - 5, glyph, 1.4, 0.08, 0.08, 0.1, 1.0);
     }
 }
 
