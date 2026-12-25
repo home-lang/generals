@@ -272,7 +272,7 @@ typedef struct {
         @"  Double Click - Select all of same unit type\n"
         @"  Shift+Click - Add to selection | Queue 5x Units | Chain-Place Buildings\n"
         @"  Right Click - Move / Attack / Harvest / Build / Rally\n"
-        @"  G + Click or Shift+Right Click - Attack-Move\n"
+        @"  G + Click or Shift+Right Click - Attack-Move | J + Click - Patrol Route\n"
         @"  K - Hold Position | L - Cycle Formation | T - Scatter | R / Shift+R - Retreat\n"
         @"  X - Stop | Tab - Cycle workers/buildings (Rear flank shots deal +35% dmg!)\n"
         @"\n"

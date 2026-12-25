@@ -4182,7 +4182,7 @@ fn renderHelpOverlay(renderer: *SpriteRenderer, ctx: *RenderContext, state: *con
         "MINIMAP CLICK/R-CLICK  PAN / ORDER",
         "",
         "ARMY & TACTICS",
-        "G / SHIFT+R-CLICK      ATTACK-MOVE",
+        "G / J                  ATTACK-MOVE / PATROL",
         "T / K / X / L          SCAT/HOLD/STOP/FORM",
         "R / SHIFT+R (UNITS)    RETREAT / WOUNDED",
         "CTRL+1-9 / 1-9 (2X)    GROUPS / CENTER",
