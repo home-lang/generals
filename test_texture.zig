@@ -198,7 +198,7 @@ fn createTestTGA(allocator: std.mem.Allocator, width: u16, height: u16) ![]u8 {
 
 pub fn main() !void {
     const print = std.debug.print;
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa = std.heap.DebugAllocator(.{}){};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 

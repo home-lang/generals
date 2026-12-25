@@ -187,7 +187,7 @@ const test_gamedata_ini =
 
 pub fn main() !void {
     const print = std.debug.print;
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa = std.heap.DebugAllocator(.{}){};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 

@@ -58,7 +58,7 @@ const W3DMesh = struct {
 
     fn init() W3DMesh {
         return .{
-            .name = [_]u8{0} ** 16,
+            .name = @splat(0),
             .vertices = .empty,
             .normals = .empty,
             .triangles = .empty,
@@ -98,7 +98,7 @@ fn parseW3D(allocator: std.mem.Allocator, data: []const u8) !W3DModel {
     var offset: usize = 0;
 
     while (offset + @sizeOf(W3DChunkHeader) <= data.len) {
-        const header: *const W3DChunkHeader = @ptrCast(@alignCast(data[offset..].ptr));
+        const header = std.mem.bytesToValue(W3DChunkHeader, data[offset..][0..@sizeOf(W3DChunkHeader)]);
         offset += @sizeOf(W3DChunkHeader);
 
         const chunk_data = data[offset..@min(offset + header.chunk_size, data.len)];
@@ -124,7 +124,7 @@ fn parseMesh(allocator: std.mem.Allocator, data: []const u8) !W3DMesh {
     var offset: usize = 0;
 
     while (offset + @sizeOf(W3DChunkHeader) <= data.len) {
-        const header: *const W3DChunkHeader = @ptrCast(@alignCast(data[offset..].ptr));
+        const header = std.mem.bytesToValue(W3DChunkHeader, data[offset..][0..@sizeOf(W3DChunkHeader)]);
         offset += @sizeOf(W3DChunkHeader);
 
         const chunk_end = @min(offset + header.chunk_size, data.len);
@@ -133,7 +133,7 @@ fn parseMesh(allocator: std.mem.Allocator, data: []const u8) !W3DMesh {
         switch (header.chunk_type) {
             W3D_CHUNK_MESH_HEADER => {
                 if (chunk_data.len >= @sizeOf(W3DMeshHeader)) {
-                    const mesh_header: *const W3DMeshHeader = @ptrCast(@alignCast(chunk_data.ptr));
+                    const mesh_header = std.mem.bytesToValue(W3DMeshHeader, chunk_data[0..@sizeOf(W3DMeshHeader)]);
                     @memcpy(&mesh.name, &mesh_header.mesh_name);
                     mesh.bounds_min = .{
                         .x = mesh_header.min_corner[0],
@@ -152,7 +152,7 @@ fn parseMesh(allocator: std.mem.Allocator, data: []const u8) !W3DMesh {
                 var v_offset: usize = 0;
                 for (0..vertex_count) |_| {
                     if (v_offset + 12 <= chunk_data.len) {
-                        const floats: *const [3]f32 = @ptrCast(@alignCast(chunk_data[v_offset..].ptr));
+                        const floats = std.mem.bytesToValue([3]f32, chunk_data[v_offset..][0..12]);
                         try mesh.vertices.append(allocator, .{ .x = floats[0], .y = floats[1], .z = floats[2] });
                         v_offset += 12;
                     }
@@ -163,7 +163,7 @@ fn parseMesh(allocator: std.mem.Allocator, data: []const u8) !W3DMesh {
                 var n_offset: usize = 0;
                 for (0..normal_count) |_| {
                     if (n_offset + 12 <= chunk_data.len) {
-                        const floats: *const [3]f32 = @ptrCast(@alignCast(chunk_data[n_offset..].ptr));
+                        const floats = std.mem.bytesToValue([3]f32, chunk_data[n_offset..][0..12]);
                         try mesh.normals.append(allocator, .{ .x = floats[0], .y = floats[1], .z = floats[2] });
                         n_offset += 12;
                     }
@@ -175,16 +175,16 @@ fn parseMesh(allocator: std.mem.Allocator, data: []const u8) !W3DMesh {
                 for (0..tri_count) |i| {
                     const t_offset = i * tri_size;
                     if (t_offset + tri_size <= chunk_data.len) {
-                        const indices: *const [3]u32 = @ptrCast(@alignCast(chunk_data[t_offset..].ptr));
-                        const attrs: *const u32 = @ptrCast(@alignCast(chunk_data[t_offset + 12 ..].ptr));
-                        const normal: *const [3]f32 = @ptrCast(@alignCast(chunk_data[t_offset + 16 ..].ptr));
-                        const dist: *const f32 = @ptrCast(@alignCast(chunk_data[t_offset + 28 ..].ptr));
+                        const indices = std.mem.bytesToValue([3]u32, chunk_data[t_offset..][0..12]);
+                        const attrs = std.mem.bytesToValue(u32, chunk_data[t_offset + 12 ..][0..4]);
+                        const normal = std.mem.bytesToValue([3]f32, chunk_data[t_offset + 16 ..][0..12]);
+                        const dist = std.mem.bytesToValue(f32, chunk_data[t_offset + 28 ..][0..4]);
 
                         try mesh.triangles.append(allocator, .{
-                            .indices = indices.*,
-                            .attributes = attrs.*,
+                            .indices = indices,
+                            .attributes = attrs,
                             .normal = .{ .x = normal[0], .y = normal[1], .z = normal[2] },
-                            .distance = dist.*,
+                            .distance = dist,
                         });
                     }
                 }
@@ -267,7 +267,7 @@ fn createTestW3D(allocator: std.mem.Allocator) ![]u8 {
 
 pub fn main() !void {
     const print = std.debug.print;
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa = std.heap.DebugAllocator(.{}){};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
