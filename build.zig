@@ -15,15 +15,15 @@ pub fn build(b: *std.Build) void {
     // Add platform-specific sources for macOS
     generals_mod.addCSourceFile(.{
         .file = b.path("src/platform/macos_window.m"),
-        .flags = &[_][]const u8{},
+        .flags = &[_][]const u8{"-fobjc-arc"},
     });
     generals_mod.addCSourceFile(.{
         .file = b.path("src/platform/macos_renderer.m"),
-        .flags = &[_][]const u8{},
+        .flags = &[_][]const u8{"-fobjc-arc"},
     });
     generals_mod.addCSourceFile(.{
         .file = b.path("src/platform/macos_sprite_renderer.m"),
-        .flags = &[_][]const u8{},
+        .flags = &[_][]const u8{"-fobjc-arc"},
     });
 
     // Link macOS frameworks
@@ -81,11 +81,11 @@ pub fn build(b: *std.Build) void {
     });
     test_window_mod.addCSourceFile(.{
         .file = b.path("src/platform/macos_window.m"),
-        .flags = &[_][]const u8{},
+        .flags = &[_][]const u8{"-fobjc-arc"},
     });
     test_window_mod.addCSourceFile(.{
         .file = b.path("src/platform/macos_renderer.m"),
-        .flags = &[_][]const u8{},
+        .flags = &[_][]const u8{"-fobjc-arc"},
     });
     test_window_mod.linkFramework("Foundation", .{});
     test_window_mod.linkFramework("AppKit", .{});
@@ -124,11 +124,11 @@ pub fn build(b: *std.Build) void {
     });
     test_sprite_mod.addCSourceFile(.{
         .file = b.path("src/platform/macos_window.m"),
-        .flags = &[_][]const u8{},
+        .flags = &[_][]const u8{"-fobjc-arc"},
     });
     test_sprite_mod.addCSourceFile(.{
         .file = b.path("src/platform/macos_sprite_renderer.m"),
-        .flags = &[_][]const u8{},
+        .flags = &[_][]const u8{"-fobjc-arc"},
     });
     test_sprite_mod.linkFramework("Foundation", .{});
     test_sprite_mod.linkFramework("AppKit", .{});

@@ -6,6 +6,8 @@
 #import <QuartzCore/CAMetalLayer.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <math.h>
+#include <string.h>
 
 typedef struct {
     void *metal_device;
@@ -19,6 +21,46 @@ typedef struct {
     float viewport_width;
     float viewport_height;
 } SpriteRenderer;
+
+#define MAX_BATCH_VERTICES 98304 // ~16,384 quads per flush
+#define NUM_FRAME_BUFFERS 3
+
+static id<MTLBuffer> g_batchBuffers[NUM_FRAME_BUFFERS] = {nil, nil, nil};
+static uint32_t g_batchFrameIndex = 0;
+static uint32_t g_batchVertexCount = 0;
+static float *g_batchPtr = NULL;
+
+static void flushColorBatch(SpriteRenderer *renderer, id<MTLRenderCommandEncoder> renderEncoder) {
+    if (g_batchVertexCount == 0 || !renderEncoder || !renderer) return;
+    id<MTLRenderPipelineState> colorPipelineState = (__bridge id<MTLRenderPipelineState>)renderer->color_pipeline_state;
+    id<MTLBuffer> buf = g_batchBuffers[g_batchFrameIndex];
+    if (!colorPipelineState || !buf) {
+        g_batchVertexCount = 0;
+        return;
+    }
+
+    [renderEncoder setRenderPipelineState:colorPipelineState];
+    [renderEncoder setVertexBuffer:buf offset:0 atIndex:0];
+    float viewport[2] = {renderer->viewport_width, renderer->viewport_height};
+    [renderEncoder setVertexBytes:viewport length:sizeof(viewport) atIndex:1];
+    [renderEncoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:g_batchVertexCount];
+
+    g_batchVertexCount = 0;
+    // Rotate buffer if flushing mid-frame so subsequent draws don't overwrite in-flight vertices
+    g_batchFrameIndex = (g_batchFrameIndex + 1) % NUM_FRAME_BUFFERS;
+    g_batchPtr = (float *)[g_batchBuffers[g_batchFrameIndex] contents];
+}
+
+static inline void pushColorVertex(float x, float y, float r, float g, float b, float a) {
+    uint32_t base = g_batchVertexCount * 6;
+    g_batchPtr[base + 0] = x;
+    g_batchPtr[base + 1] = y;
+    g_batchPtr[base + 2] = r;
+    g_batchPtr[base + 3] = g;
+    g_batchPtr[base + 4] = b;
+    g_batchPtr[base + 5] = a;
+    g_batchVertexCount++;
+}
 
 // Vertex structure matching the Metal shader
 typedef struct {
@@ -73,6 +115,7 @@ SpriteRenderer sprite_renderer_create(void *ns_window) {
         // Set up layer properties
         NSRect frame = [contentView frame];
         metalLayer.frame = contentView.bounds;
+        metalLayer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
         metalLayer.contentsScale = scale;
         metalLayer.drawableSize = CGSizeMake(frame.size.width * scale, frame.size.height * scale);
         NSLog(@"Content view frame: %.0f x %.0f", frame.size.width, frame.size.height);
@@ -222,7 +265,16 @@ SpriteRenderer sprite_renderer_create(void *ns_window) {
             NSLog(@"Failed to create color pipeline state: %@", error);
         }
 
-        // Create color vertex buffer (for circle/ring - 64 segments)
+        // Create triple-buffered dynamic batch buffers for colored geometry
+        for (int i = 0; i < NUM_FRAME_BUFFERS; i++) {
+            g_batchBuffers[i] = [device newBufferWithLength:sizeof(float) * 6 * MAX_BATCH_VERTICES
+                                                    options:MTLResourceStorageModeShared];
+        }
+        g_batchFrameIndex = 0;
+        g_batchVertexCount = 0;
+        g_batchPtr = (float *)[g_batchBuffers[0] contents];
+
+        // Create color vertex buffer (kept for struct compatibility)
         const int circleSegments = 64;
         const int colorVertexCount = circleSegments * 6; // 2 triangles per segment
         id<MTLBuffer> colorVertexBuffer = [device newBufferWithLength:sizeof(ColorVertex) * colorVertexCount
@@ -295,26 +347,35 @@ RenderContext sprite_renderer_begin_frame(SpriteRenderer *renderer) {
         NSLog(@"Layer contents scale: %f", layer.contentsScale);
     }
 
-    // Get drawable size from layer
-    CGSize drawableSize = layer.drawableSize;
+    // Sync drawable size with live window bounds (supports resizing cleanly)
     CGFloat scale = layer.contentsScale;
     if (scale <= 0) scale = [[NSScreen mainScreen] backingScaleFactor];
+    if (scale <= 0) scale = 1.0;
 
-    if (drawableSize.width <= 0 || drawableSize.height <= 0) {
-        // Try to get from frame
-        CGSize frameSize = layer.frame.size;
-        if (frameSize.width > 0 && frameSize.height > 0) {
-            layer.drawableSize = CGSizeMake(frameSize.width * scale, frameSize.height * scale);
-            drawableSize = layer.drawableSize;
-            NSLog(@"Fixed drawable size from frame: %.0f x %.0f", drawableSize.width, drawableSize.height);
-        } else {
-            NSLog(@"ERROR: Cannot determine drawable size");
-            return ctx;
+    CGSize boundsSize = layer.bounds.size;
+    if (boundsSize.width > 0 && boundsSize.height > 0) {
+        CGSize expectedDrawable = CGSizeMake(round(boundsSize.width * scale), round(boundsSize.height * scale));
+        if (fabs(layer.drawableSize.width - expectedDrawable.width) > 0.5 ||
+            fabs(layer.drawableSize.height - expectedDrawable.height) > 0.5) {
+            layer.drawableSize = expectedDrawable;
         }
     }
 
-    renderer->viewport_width = drawableSize.width / scale;
-    renderer->viewport_height = drawableSize.height / scale;
+    CGSize drawableSize = layer.drawableSize;
+    if (drawableSize.width <= 0 || drawableSize.height <= 0) {
+        NSLog(@"ERROR: Cannot determine drawable size");
+        return ctx;
+    }
+
+    renderer->viewport_width = (float)(drawableSize.width / scale);
+    renderer->viewport_height = (float)(drawableSize.height / scale);
+
+    // Advance triple-buffered batch buffer for this frame
+    g_batchFrameIndex = (g_batchFrameIndex + 1) % NUM_FRAME_BUFFERS;
+    g_batchVertexCount = 0;
+    if (g_batchBuffers[g_batchFrameIndex]) {
+        g_batchPtr = (float *)[g_batchBuffers[g_batchFrameIndex] contents];
+    }
 
     id<CAMetalDrawable> drawable = [layer nextDrawable];
     if (!drawable) {
@@ -395,15 +456,12 @@ void sprite_renderer_end_frame(SpriteRenderer *renderer, RenderContext *ctx) {
         id<MTLCommandBuffer> commandBuffer = (__bridge_transfer id<MTLCommandBuffer>)ctx->command_buffer;
         id<CAMetalDrawable> drawable = (__bridge_transfer id<CAMetalDrawable>)ctx->drawable;
 
+        // Flush all batched colored geometry in a single GPU draw call
+        flushColorBatch(renderer, renderEncoder);
+
         [renderEncoder endEncoding];
         [commandBuffer presentDrawable:drawable];
         [commandBuffer commit];
-
-        // Wait for first few frames to complete to ensure proper presentation
-        if (endFrameCount < 3) {
-            [commandBuffer waitUntilCompleted];
-            NSLog(@"Frame %d completed and presented", endFrameCount);
-        }
 
         ctx->drawable = NULL;
         ctx->command_buffer = NULL;
@@ -418,6 +476,7 @@ void sprite_renderer_draw_sprite_batched(SpriteRenderer *renderer, RenderContext
     if (!ctx->render_encoder) return;
 
     id<MTLRenderCommandEncoder> renderEncoder = (__bridge id<MTLRenderCommandEncoder>)ctx->render_encoder;
+    flushColorBatch(renderer, renderEncoder);
     id<MTLRenderPipelineState> pipelineState = (__bridge id<MTLRenderPipelineState>)renderer->pipeline_state;
     id<MTLSamplerState> samplerState = (__bridge id<MTLSamplerState>)renderer->sampler_state;
     id<MTLBuffer> vertexBuffer = (__bridge id<MTLBuffer>)renderer->vertex_buffer;
@@ -444,107 +503,109 @@ void sprite_renderer_draw_sprite_batched(SpriteRenderer *renderer, RenderContext
     [renderEncoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
 }
 
-// Draw a filled rectangle
+// Draw a filled rectangle (batched)
 void sprite_renderer_draw_rect(SpriteRenderer *renderer, RenderContext *ctx, float x, float y, float width, float height, float r, float g, float b, float a) {
-    if (!ctx->render_encoder) return;
+    if (!ctx->render_encoder || !g_batchPtr || width <= 0.0f || height <= 0.0f) return;
 
-    id<MTLRenderCommandEncoder> renderEncoder = (__bridge id<MTLRenderCommandEncoder>)ctx->render_encoder;
-    id<MTLRenderPipelineState> colorPipelineState = (__bridge id<MTLRenderPipelineState>)renderer->color_pipeline_state;
-
-    if (!colorPipelineState) return;
-
-    // Generate rectangle vertices as raw floats: 6 vertices * 6 floats each = 36 floats
-    // Each vertex: x, y, r, g, b, a
-    float vertices[36];
-
-    // Triangle 1
-    // Vertex 0: Top-left
-    vertices[0] = x;           vertices[1] = y;
-    vertices[2] = r;           vertices[3] = g;           vertices[4] = b;           vertices[5] = a;
-    // Vertex 1: Top-right
-    vertices[6] = x + width;   vertices[7] = y;
-    vertices[8] = r;           vertices[9] = g;           vertices[10] = b;          vertices[11] = a;
-    // Vertex 2: Bottom-left
-    vertices[12] = x;          vertices[13] = y + height;
-    vertices[14] = r;          vertices[15] = g;          vertices[16] = b;          vertices[17] = a;
-
-    // Triangle 2
-    // Vertex 3: Top-right
-    vertices[18] = x + width;  vertices[19] = y;
-    vertices[20] = r;          vertices[21] = g;          vertices[22] = b;          vertices[23] = a;
-    // Vertex 4: Bottom-right
-    vertices[24] = x + width;  vertices[25] = y + height;
-    vertices[26] = r;          vertices[27] = g;          vertices[28] = b;          vertices[29] = a;
-    // Vertex 5: Bottom-left
-    vertices[30] = x;          vertices[31] = y + height;
-    vertices[32] = r;          vertices[33] = g;          vertices[34] = b;          vertices[35] = a;
-
-    [renderEncoder setRenderPipelineState:colorPipelineState];
-    [renderEncoder setVertexBytes:vertices length:sizeof(vertices) atIndex:0];
-
-    float viewport[] = {renderer->viewport_width, renderer->viewport_height};
-    [renderEncoder setVertexBytes:viewport length:sizeof(viewport) atIndex:1];
-
-    [renderEncoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
-}
-
-// Draw a selection circle
-void sprite_renderer_draw_selection_circle(SpriteRenderer *renderer, RenderContext *ctx, float center_x, float center_y, float radius, float r, float g, float b, float a) {
-    if (!ctx->render_encoder) return;
-
-    id<MTLRenderCommandEncoder> renderEncoder = (__bridge id<MTLRenderCommandEncoder>)ctx->render_encoder;
-    id<MTLRenderPipelineState> colorPipelineState = (__bridge id<MTLRenderPipelineState>)renderer->color_pipeline_state;
-
-    // Generate circle vertices as raw floats
-    // 32 segments, 6 vertices per segment, 6 floats per vertex = 1152 floats
-    const int segments = 32;
-    const float thickness = 3.0f;
-    float vertices[32 * 6 * 6]; // segments * vertices_per_segment * floats_per_vertex
-
-    for (int i = 0; i < segments; i++) {
-        float angle1 = (float)i / segments * 2.0f * M_PI;
-        float angle2 = (float)(i + 1) / segments * 2.0f * M_PI;
-
-        float x1_outer = center_x + cosf(angle1) * (radius + thickness/2);
-        float y1_outer = center_y + sinf(angle1) * (radius + thickness/2);
-        float x1_inner = center_x + cosf(angle1) * (radius - thickness/2);
-        float y1_inner = center_y + sinf(angle1) * (radius - thickness/2);
-
-        float x2_outer = center_x + cosf(angle2) * (radius + thickness/2);
-        float y2_outer = center_y + sinf(angle2) * (radius + thickness/2);
-        float x2_inner = center_x + cosf(angle2) * (radius - thickness/2);
-        float y2_inner = center_y + sinf(angle2) * (radius - thickness/2);
-
-        int base = i * 36; // 6 vertices * 6 floats
-
-        // First triangle (outer1, outer2, inner1)
-        vertices[base + 0] = x1_outer; vertices[base + 1] = y1_outer;
-        vertices[base + 2] = r; vertices[base + 3] = g; vertices[base + 4] = b; vertices[base + 5] = a;
-
-        vertices[base + 6] = x2_outer; vertices[base + 7] = y2_outer;
-        vertices[base + 8] = r; vertices[base + 9] = g; vertices[base + 10] = b; vertices[base + 11] = a;
-
-        vertices[base + 12] = x1_inner; vertices[base + 13] = y1_inner;
-        vertices[base + 14] = r; vertices[base + 15] = g; vertices[base + 16] = b; vertices[base + 17] = a;
-
-        // Second triangle (outer2, inner2, inner1)
-        vertices[base + 18] = x2_outer; vertices[base + 19] = y2_outer;
-        vertices[base + 20] = r; vertices[base + 21] = g; vertices[base + 22] = b; vertices[base + 23] = a;
-
-        vertices[base + 24] = x2_inner; vertices[base + 25] = y2_inner;
-        vertices[base + 26] = r; vertices[base + 27] = g; vertices[base + 28] = b; vertices[base + 29] = a;
-
-        vertices[base + 30] = x1_inner; vertices[base + 31] = y1_inner;
-        vertices[base + 32] = r; vertices[base + 33] = g; vertices[base + 34] = b; vertices[base + 35] = a;
+    if (g_batchVertexCount + 6 > MAX_BATCH_VERTICES) {
+        id<MTLRenderCommandEncoder> renderEncoder = (__bridge id<MTLRenderCommandEncoder>)ctx->render_encoder;
+        flushColorBatch(renderer, renderEncoder);
     }
 
-    [renderEncoder setRenderPipelineState:colorPipelineState];
-    [renderEncoder setVertexBytes:vertices length:sizeof(vertices) atIndex:0];
+    float x2 = x + width;
+    float y2 = y + height;
 
-    float viewport[] = {renderer->viewport_width, renderer->viewport_height};
-    [renderEncoder setVertexBytes:viewport length:sizeof(viewport) atIndex:1];
+    pushColorVertex(x,  y,  r, g, b, a);
+    pushColorVertex(x2, y,  r, g, b, a);
+    pushColorVertex(x,  y2, r, g, b, a);
 
-    [renderEncoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:segments * 6];
+    pushColorVertex(x2, y,  r, g, b, a);
+    pushColorVertex(x2, y2, r, g, b, a);
+    pushColorVertex(x,  y2, r, g, b, a);
+}
+
+// Draw a thick line segment (batched)
+void sprite_renderer_draw_line(SpriteRenderer *renderer, RenderContext *ctx, float x1, float y1, float x2, float y2, float thickness, float r, float g, float b, float a) {
+    if (!ctx->render_encoder || !g_batchPtr) return;
+
+    float dx = x2 - x1;
+    float dy = y2 - y1;
+    float len = sqrtf(dx * dx + dy * dy);
+    if (len < 0.001f) return;
+
+    if (g_batchVertexCount + 6 > MAX_BATCH_VERTICES) {
+        id<MTLRenderCommandEncoder> renderEncoder = (__bridge id<MTLRenderCommandEncoder>)ctx->render_encoder;
+        flushColorBatch(renderer, renderEncoder);
+    }
+
+    float nx = (-dy / len) * (thickness * 0.5f);
+    float ny = (dx / len) * (thickness * 0.5f);
+
+    pushColorVertex(x1 + nx, y1 + ny, r, g, b, a);
+    pushColorVertex(x2 + nx, y2 + ny, r, g, b, a);
+    pushColorVertex(x1 - nx, y1 - ny, r, g, b, a);
+
+    pushColorVertex(x2 + nx, y2 + ny, r, g, b, a);
+    pushColorVertex(x2 - nx, y2 - ny, r, g, b, a);
+    pushColorVertex(x1 - nx, y1 - ny, r, g, b, a);
+}
+
+// Draw a filled circle (batched)
+void sprite_renderer_draw_filled_circle(SpriteRenderer *renderer, RenderContext *ctx, float center_x, float center_y, float radius, float r, float g, float b, float a) {
+    if (!ctx->render_encoder || !g_batchPtr || radius <= 0.0f) return;
+
+    const int segments = 20;
+    const uint32_t needed = (uint32_t)(segments * 3);
+    if (g_batchVertexCount + needed > MAX_BATCH_VERTICES) {
+        id<MTLRenderCommandEncoder> renderEncoder = (__bridge id<MTLRenderCommandEncoder>)ctx->render_encoder;
+        flushColorBatch(renderer, renderEncoder);
+    }
+
+    const float step = (2.0f * (float)M_PI) / (float)segments;
+    for (int i = 0; i < segments; i++) {
+        float a1 = (float)i * step;
+        float a2 = (float)(i + 1) * step;
+        pushColorVertex(center_x, center_y, r, g, b, a);
+        pushColorVertex(center_x + cosf(a1) * radius, center_y + sinf(a1) * radius, r, g, b, a);
+        pushColorVertex(center_x + cosf(a2) * radius, center_y + sinf(a2) * radius, r, g, b, a);
+    }
+}
+
+// Draw a selection circle ring (batched)
+void sprite_renderer_draw_selection_circle(SpriteRenderer *renderer, RenderContext *ctx, float center_x, float center_y, float radius, float r, float g, float b, float a) {
+    if (!ctx->render_encoder || !g_batchPtr || radius <= 0.0f) return;
+
+    const int segments = 28;
+    const uint32_t needed = (uint32_t)(segments * 6);
+    if (g_batchVertexCount + needed > MAX_BATCH_VERTICES) {
+        id<MTLRenderCommandEncoder> renderEncoder = (__bridge id<MTLRenderCommandEncoder>)ctx->render_encoder;
+        flushColorBatch(renderer, renderEncoder);
+    }
+
+    const float thickness = 2.5f;
+    const float r_out = radius + thickness * 0.5f;
+    const float r_in = fmaxf(0.0f, radius - thickness * 0.5f);
+    const float step = (2.0f * (float)M_PI) / (float)segments;
+
+    for (int i = 0; i < segments; i++) {
+        float a1 = (float)i * step;
+        float a2 = (float)(i + 1) * step;
+        float c1 = cosf(a1), s1 = sinf(a1);
+        float c2 = cosf(a2), s2 = sinf(a2);
+
+        float x1o = center_x + c1 * r_out, y1o = center_y + s1 * r_out;
+        float x1i = center_x + c1 * r_in,  y1i = center_y + s1 * r_in;
+        float x2o = center_x + c2 * r_out, y2o = center_y + s2 * r_out;
+        float x2i = center_x + c2 * r_in,  y2i = center_y + s2 * r_in;
+
+        pushColorVertex(x1o, y1o, r, g, b, a);
+        pushColorVertex(x2o, y2o, r, g, b, a);
+        pushColorVertex(x1i, y1i, r, g, b, a);
+
+        pushColorVertex(x2o, y2o, r, g, b, a);
+        pushColorVertex(x2i, y2i, r, g, b, a);
+        pushColorVertex(x1i, y1i, r, g, b, a);
+    }
 }
 
 // Render a sprite (old single-call interface - deprecated but kept for compatibility)
@@ -612,6 +673,12 @@ void sprite_renderer_destroy_texture(void *texture_ptr) {
 // Destroy renderer
 void sprite_renderer_destroy(SpriteRenderer *renderer) {
     @autoreleasepool {
+        for (int i = 0; i < NUM_FRAME_BUFFERS; i++) {
+            g_batchBuffers[i] = nil;
+        }
+        g_batchPtr = NULL;
+        g_batchVertexCount = 0;
+
         if (renderer->color_vertex_buffer) {
             id<MTLBuffer> buffer = (__bridge_transfer id<MTLBuffer>)renderer->color_vertex_buffer;
             (void)buffer;
