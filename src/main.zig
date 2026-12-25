@@ -385,6 +385,8 @@ const MainState = struct {
 
     // Unit groups (1-9 hotkeys, index 0 = group 1, etc.)
     unit_groups: [10]UnitGroup,
+    last_group_recalled: ?usize,
+    last_group_recall_time: f32,
 
     // Current mouse position (screen & world coordinates)
     current_mouse_x: f32,
@@ -459,6 +461,8 @@ const MainState = struct {
             .selected_units = undefined,
             .selected_unit_count = 0,
             .unit_groups = @splat(UnitGroup.init()),
+            .last_group_recalled = null,
+            .last_group_recall_time = 0,
             .current_mouse_x = 0,
             .current_mouse_y = 0,
             .last_mouse_x = 0,
@@ -848,22 +852,70 @@ const MainState = struct {
         std.debug.print("[GROUP] Assigned {d} units to group {d}\n", .{ self.selected_unit_count, group_num + 1 });
     }
 
-    // Recall a unit group
+    // Recall a unit group (double-tap within 0.4s centers camera on the group!)
     pub fn recallGroup(self: *MainState, group_num: usize) void {
         if (group_num >= 10) return;
         const group = &self.unit_groups[group_num];
         if (group.count == 0) return;
 
         self.clearMultiSelection();
+        var sum_x: f32 = 0;
+        var sum_y: f32 = 0;
+        var alive_n: f32 = 0;
         for (group.unit_indices[0..group.count]) |idx| {
-            // Verify unit is still alive
             if (self.game_state.unit_manager.getUnit(idx)) |unit| {
                 if (unit.is_alive) {
                     self.addToSelection(idx);
+                    sum_x += unit.x;
+                    sum_y += unit.y;
+                    alive_n += 1.0;
                 }
             }
         }
-        std.debug.print("[GROUP] Recalled group {d} ({d} units)\n", .{ group_num + 1, self.selected_unit_count });
+        if (alive_n > 0) {
+            const is_double = self.last_group_recalled != null and
+                self.last_group_recalled.? == group_num and
+                (self.match_time - self.last_group_recall_time) <= 0.45;
+            if (is_double) {
+                self.game_state.centerCameraOn(sum_x / alive_n, sum_y / alive_n, self.viewport_w, self.viewport_h);
+            }
+            self.last_group_recalled = group_num;
+            self.last_group_recall_time = self.match_time;
+        }
+    }
+
+    pub fn countAliveInGroup(self: *const MainState, group_num: usize) usize {
+        if (group_num >= 10) return 0;
+        const group = &self.unit_groups[group_num];
+        var alive: usize = 0;
+        for (group.unit_indices[0..group.count]) |idx| {
+            if (self.game_state.unit_manager.getUnitConst(idx)) |u| {
+                if (u.is_alive) alive += 1;
+            }
+        }
+        return alive;
+    }
+
+    /// Dispatch nearest friendly worker/dozer to a newly placed construction site
+    pub fn dispatchWorkerToSite(self: *MainState, site_x: f32, site_y: f32) void {
+        var best_idx: ?usize = null;
+        var best_dist: f32 = 1e9;
+        for (self.game_state.unit_manager.getUnits(), 0..) |*u, idx| {
+            if (!u.is_alive or u.faction != self.game_state.player_faction or u.unit_type != .Worker) continue;
+            const d = u.distanceToPoint(site_x, site_y);
+            if (d < best_dist) {
+                best_dist = d;
+                best_idx = idx;
+            }
+        }
+        if (best_idx) |w_idx| {
+            if (self.game_state.unit_manager.getUnit(w_idx)) |worker_u| {
+                worker_u.moveTo(site_x, site_y);
+                if (self.worker_manager.getWorkerData(w_idx)) |wd| {
+                    wd.state = .Idle; // Will resume harvesting automatically after site completes
+                }
+            }
+        }
     }
 
     // Reset game to initial state (for New Game / Restart)
@@ -1145,9 +1197,13 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
     // Handle placement mode
     if (state.construction_manager.isPlacing()) {
         if (left_clicked and mouse_y > 40 and mouse_y < hud_top and !in_minimap) {
-            // Confirm placement
-            if (state.construction_manager.confirmPlacement()) |_| {
-                std.debug.print("[BUILD] Placement confirmed, construction started\n", .{});
+            if (state.construction_manager.confirmPlacement()) |site_idx| {
+                if (state.construction_manager.getSite(site_idx)) |site| {
+                    state.dispatchWorkerToSite(site.centerX(), site.centerY());
+                }
+                state.notifyEva("CONSTRUCTION STARTED - DOZER DISPATCHED", false);
+            } else {
+                state.notifyEva("CANNOT BUILD HERE", true);
             }
         } else if (right_clicked or window.key_escape_pressed) {
             // Cancel placement, refund money
@@ -1255,6 +1311,32 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
         }
     }
 
+    // Clickable top bar controls (Pause & Audio Mute pills)
+    if (left_clicked and mouse_y <= 40) {
+        if (mouse_x >= state.viewport_w - 310 and mouse_x <= state.viewport_w - 220) {
+            macos_window_set_paused(!macos_window_is_paused());
+            return;
+        }
+        if (mouse_x >= state.viewport_w - 210 and mouse_x <= state.viewport_w - 115) {
+            macos_audio_set_muted(!macos_audio_is_muted());
+            state.notifyEva(if (macos_audio_is_muted()) "AUDIO MUTED" else "AUDIO ENABLED", false);
+            return;
+        }
+    }
+
+    // Clickable Control Group tabs just above bottom HUD (y: hud_top - 24 .. hud_top)
+    if (left_clicked and mouse_y >= hud_top - 26 and mouse_y < hud_top and mouse_x < 460) {
+        var gx: f32 = 16;
+        for (0..9) |g_idx| {
+            if (state.countAliveInGroup(g_idx) == 0) continue;
+            if (mouse_x >= gx and mouse_x <= gx + 46) {
+                state.recallGroup(g_idx);
+                return;
+            }
+            gx += 50;
+        }
+    }
+
     // Drag selection - start
     if (left_clicked and !state.is_selecting) {
         // Skip if clicking on UI area
@@ -1329,6 +1411,43 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                 }
             }
         } else if (mouse_y >= hud_top) {
+            // Check clickable inspector action buttons (x: 594..854)
+            const insp_x: f32 = 594;
+            const insp_btn_y: f32 = state.viewport_h - 46;
+            if (mouse_x >= insp_x and mouse_x <= insp_x + 260 and mouse_y >= insp_btn_y and mouse_y <= insp_btn_y + 24) {
+                if (state.selected_unit_count > 0) {
+                    if (mouse_x <= insp_x + 125) {
+                        state.attack_move_mode = !state.attack_move_mode;
+                        state.notifyEva(if (state.attack_move_mode) "ATTACK-MOVE: CLICK TARGET" else "ATTACK-MOVE CANCELLED", false);
+                    } else {
+                        state.stopSelectedUnits();
+                        state.attack_move_mode = false;
+                    }
+                    return;
+                } else if (state.game_state.selected_building_index) |bld_idx| {
+                    if (state.game_state.building_manager.getBuilding(bld_idx)) |bld| {
+                        if (bld.is_alive and bld.faction == state.game_state.player_faction) {
+                            if (mouse_x <= insp_x + 125) {
+                                if (bld.health < bld.max_health) {
+                                    bld.is_repairing = !bld.is_repairing;
+                                    state.notifyEva(if (bld.is_repairing) "REPAIRING BUILDING" else "REPAIR STOPPED", false);
+                                }
+                            } else {
+                                const refund = bld.sellValue();
+                                const q_refund = state.game_state.production_queue.cancelForBuilding(bld_idx);
+                                state.game_state.player_money += refund + q_refund;
+                                bld.is_alive = false;
+                                bld.health = 0;
+                                state.addExplosion(bld.centerX(), bld.centerY(), 28.0);
+                                state.game_state.selected_building_index = null;
+                                state.notifyEva("BUILDING SOLD", false);
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+
             // Check Generals Powers HUD buttons (right of inspector)
             const pwr_x: f32 = 866;
             if (mouse_x >= pwr_x and mouse_x <= pwr_x + 92) {
@@ -3014,15 +3133,22 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
     const units_str = std.fmt.bufPrint(&ubuf, "ARMY:{d}", .{my_units}) catch "ARMY";
     drawText(renderer, ctx, 440, 13, units_str, 1.8, 0.78, 0.88, 0.98, 1.0);
 
-    // Right side status: Speed, Audio, Match Timer
-    var sbuf: [64]u8 = undefined;
+    // Right side status: clickable PAUSE pill, SFX pill, Speed & Match Timer
+    const muted = macos_audio_is_muted();
+    const paused_now = macos_window_is_paused();
+    sprite_renderer_draw_rect(renderer, ctx, vw - 310, 7, 90, 26, if (paused_now) 0.85 else 0.18, if (paused_now) 0.55 else 0.22, 0.28, 0.95);
+    drawTextCentered(renderer, ctx, vw - 265, 14, if (paused_now) "PAUSED" else "[P] PAUSE", 1.35, 0.95, 0.96, 0.98, 1.0);
+
+    sprite_renderer_draw_rect(renderer, ctx, vw - 210, 7, 95, 26, if (muted) 0.5 else 0.16, if (muted) 0.16 else 0.34, if (muted) 0.16 else 0.24, 0.95);
+    drawTextCentered(renderer, ctx, vw - 162.5, 14, if (muted) "SFX:OFF" else "SFX:ON", 1.35, 0.95, 0.96, 0.98, 1.0);
+
+    var sbuf: [48]u8 = undefined;
     const spd = macos_window_get_game_speed();
     const mins: u32 = @as(u32, @intFromFloat(state.match_time)) / 60;
     const secs: u32 = @as(u32, @intFromFloat(state.match_time)) % 60;
-    const muted = macos_audio_is_muted();
-    const right_str = std.fmt.bufPrint(&sbuf, "{d:.1}X | SFX:{s} | {d:0>2}:{d:0>2}", .{ spd, if (muted) "OFF" else "ON", mins, secs }) catch "";
-    const rw = font.measureWidth(right_str, 1.7);
-    drawText(renderer, ctx, vw - rw - 14, 14, right_str, 1.7, 0.78, 0.82, 0.88, 1.0);
+    const right_str = std.fmt.bufPrint(&sbuf, "{d:.1}X {d:0>2}:{d:0>2}", .{ spd, mins, secs }) catch "";
+    const rw = font.measureWidth(right_str, 1.55);
+    drawText(renderer, ctx, vw - rw - 10, 14, right_str, 1.55, 0.82, 0.86, 0.92, 1.0);
 
     // EVA Notification Ticker (top-center below top bar)
     if (state.eva_timer > 0 and state.eva_message.len > 0) {
@@ -3032,6 +3158,20 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
         sprite_renderer_draw_rect(renderer, ctx, tx, 48, tw, 28, if (state.eva_is_alert) 0.45 else 0.08, if (state.eva_is_alert) 0.08 else 0.15, if (state.eva_is_alert) 0.08 else 0.24, 0.88 * alpha);
         sprite_renderer_draw_rect(renderer, ctx, tx, 48, tw, 2, if (state.eva_is_alert) 1.0 else 0.3, if (state.eva_is_alert) 0.25 else 0.82, if (state.eva_is_alert) 0.2 else 0.95, alpha);
         drawTextCentered(renderer, ctx, vw * 0.5, 56, state.eva_message, 1.8, 1.0, if (state.eva_is_alert) 0.88 else 0.98, if (state.eva_is_alert) 0.82 else 1.0, alpha);
+    }
+
+    // Clickable Control Group tabs just above bottom HUD
+    var grp_x: f32 = 16;
+    for (0..9) |g_idx| {
+        const alive_in_grp = state.countAliveInGroup(g_idx);
+        if (alive_in_grp == 0) continue;
+        const g_y = vh - 128;
+        sprite_renderer_draw_rect(renderer, ctx, grp_x, g_y, 46, 22, 0.14, 0.18, 0.25, 0.94);
+        sprite_renderer_draw_rect(renderer, ctx, grp_x, g_y, 46, 2, 0.25, 0.82, 0.45, 0.95);
+        var gbuf: [16]u8 = undefined;
+        const gstr = std.fmt.bufPrint(&gbuf, "{d}:{d}", .{ g_idx + 1, alive_in_grp }) catch "";
+        drawTextCentered(renderer, ctx, grp_x + 23, g_y + 7, gstr, 1.3, 0.95, 0.96, 0.98, 1.0);
+        grp_x += 50;
     }
 
     // Bottom Control Bar
@@ -3063,18 +3203,21 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
     if (state.selected_unit_count > 1) {
         var sqbuf: [48]u8 = undefined;
         const sq_str = std.fmt.bufPrint(&sqbuf, "{d} UNITS SELECTED", .{state.selected_unit_count}) catch "SQUAD";
-        drawText(renderer, ctx, insp_x + 12, insp_y + 12, sq_str, 1.8, 0.3, 0.96, 0.45, 1.0);
-        drawText(renderer, ctx, insp_x + 12, insp_y + 38, "R-CLICK: MOVE / ATTACK", 1.25, 0.78, 0.82, 0.88, 1.0);
-        drawText(renderer, ctx, insp_x + 12, insp_y + 54, "G: ATK-MOVE | X: STOP", 1.25, 0.78, 0.82, 0.88, 1.0);
-        drawText(renderer, ctx, insp_x + 12, insp_y + 70, "CTRL/OPT+1-9: GROUP", 1.25, 0.68, 0.74, 0.8, 1.0);
+        drawText(renderer, ctx, insp_x + 12, insp_y + 10, sq_str, 1.7, 0.3, 0.96, 0.45, 1.0);
+        drawText(renderer, ctx, insp_x + 12, insp_y + 30, "CTRL/OPT+1-9: GROUP", 1.2, 0.72, 0.78, 0.85, 1.0);
+        // Clickable ATK-MOVE and STOP buttons
+        sprite_renderer_draw_rect(renderer, ctx, insp_x + 10, vh - 46, 114, 24, if (state.attack_move_mode) 0.78 else 0.25, if (state.attack_move_mode) 0.2 else 0.3, 0.22, 1.0);
+        drawTextCentered(renderer, ctx, insp_x + 67, vh - 39, "[G] ATK-MV", 1.25, 1.0, 0.95, 0.92, 1.0);
+        sprite_renderer_draw_rect(renderer, ctx, insp_x + 134, vh - 46, 114, 24, 0.25, 0.26, 0.34, 1.0);
+        drawTextCentered(renderer, ctx, insp_x + 191, vh - 39, "[X] STOP", 1.25, 0.95, 0.95, 0.98, 1.0);
     } else if (state.game_state.selected_unit_index) |idx| {
         if (state.game_state.unit_manager.getUnitConst(idx)) |unit| {
             if (unit.is_alive) {
                 const uname = game.types.getUnitName(unit.unit_type, unit.faction);
-                drawText(renderer, ctx, insp_x + 12, insp_y + 10, uname, 1.8, 0.95, 0.95, 0.98, 1.0);
+                drawText(renderer, ctx, insp_x + 12, insp_y + 8, uname, 1.65, 0.95, 0.95, 0.98, 1.0);
                 var hpbuf: [48]u8 = undefined;
-                const hp_str = std.fmt.bufPrint(&hpbuf, "HP:{d:.0}/{d:.0}  DMG:{d:.0}", .{ unit.health, unit.max_health, unit.damage }) catch "";
-                drawText(renderer, ctx, insp_x + 12, insp_y + 32, hp_str, 1.4, 0.4, 0.92, 0.45, 1.0);
+                const hp_str = std.fmt.bufPrint(&hpbuf, "HP:{d:.0}/{d:.0} DMG:{d:.0}", .{ unit.health, unit.max_health, unit.damage }) catch "";
+                drawText(renderer, ctx, insp_x + 12, insp_y + 26, hp_str, 1.25, 0.4, 0.92, 0.45, 1.0);
 
                 const rank_name: []const u8 = switch (unit.veterancy) {
                     1 => "VETERAN",
@@ -3083,26 +3226,42 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
                     else => "RECRUIT",
                 };
                 var vbuf: [48]u8 = undefined;
-                const vet_str = std.fmt.bufPrint(&vbuf, "{s}  KILLS:{d}", .{ rank_name, unit.kills }) catch "";
-                drawText(renderer, ctx, insp_x + 12, insp_y + 50, vet_str, 1.35, 0.96, 0.82, 0.25, 1.0);
+                const vet_str = std.fmt.bufPrint(&vbuf, "{s} KILLS:{d}", .{ rank_name, unit.kills }) catch "";
+                drawText(renderer, ctx, insp_x + 12, insp_y + 40, vet_str, 1.2, 0.96, 0.82, 0.25, 1.0);
+
+                // Clickable ATK-MOVE and STOP buttons
+                sprite_renderer_draw_rect(renderer, ctx, insp_x + 10, vh - 46, 114, 22, if (state.attack_move_mode) 0.78 else 0.25, if (state.attack_move_mode) 0.2 else 0.3, 0.22, 1.0);
+                drawTextCentered(renderer, ctx, insp_x + 67, vh - 40, "[G] ATK-MV", 1.2, 1.0, 0.95, 0.92, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, insp_x + 134, vh - 46, 114, 22, 0.25, 0.26, 0.34, 1.0);
+                drawTextCentered(renderer, ctx, insp_x + 191, vh - 40, "[X] STOP", 1.2, 0.95, 0.95, 0.98, 1.0);
 
                 const hp_ratio = unit.health / unit.max_health;
-                sprite_renderer_draw_rect(renderer, ctx, insp_x + 12, insp_y + 70, 236, 10, 0.24, 0.1, 0.1, 1.0);
-                sprite_renderer_draw_rect(renderer, ctx, insp_x + 13, insp_y + 71, 234 * hp_ratio, 8, 0.15, 0.88, 0.22, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, insp_x + 10, vh - 20, 238, 8, 0.24, 0.1, 0.1, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, insp_x + 11, vh - 19, 236 * hp_ratio, 6, 0.15, 0.88, 0.22, 1.0);
             }
         }
     } else if (state.game_state.selected_building_index) |bld_idx| {
         if (state.game_state.building_manager.getBuildingConst(bld_idx)) |bld| {
             if (bld.is_alive) {
                 const bname = game.types.getBuildingName(bld.building_type, bld.faction);
-                drawText(renderer, ctx, insp_x + 12, insp_y + 10, bname, 1.8, 0.96, 0.84, 0.25, 1.0);
+                drawText(renderer, ctx, insp_x + 12, insp_y + 8, bname, 1.65, 0.96, 0.84, 0.25, 1.0);
                 var hpbuf: [48]u8 = undefined;
                 const hp_str = std.fmt.bufPrint(&hpbuf, "HP:{d:.0}/{d:.0}{s}", .{ bld.health, bld.max_health, if (bld.is_repairing) " [REP]" else "" }) catch "";
-                drawText(renderer, ctx, insp_x + 12, insp_y + 32, hp_str, 1.4, 0.4, 0.92, 0.45, 1.0);
-                drawText(renderer, ctx, insp_x + 12, insp_y + 52, "R:REPAIR | DEL:SELL | R-CLK:RALLY", 1.15, 0.72, 0.78, 0.86, 1.0);
+                drawText(renderer, ctx, insp_x + 12, insp_y + 28, hp_str, 1.3, 0.4, 0.92, 0.45, 1.0);
+
+                // Clickable REPAIR & SELL buttons!
+                const needs_rep = bld.health < bld.max_health;
+                sprite_renderer_draw_rect(renderer, ctx, insp_x + 10, vh - 46, 114, 22, if (bld.is_repairing) 0.18 else if (needs_rep) 0.22 else 0.16, if (bld.is_repairing) 0.65 else if (needs_rep) 0.44 else 0.18, 0.24, 1.0);
+                drawTextCentered(renderer, ctx, insp_x + 67, vh - 40, if (bld.is_repairing) "REPAIRING" else "[R] REPAIR", 1.15, 0.95, 0.98, 0.95, 1.0);
+
+                var s_val_buf: [24]u8 = undefined;
+                const s_lbl = std.fmt.bufPrint(&s_val_buf, "SELL +${d}", .{bld.sellValue()}) catch "SELL";
+                sprite_renderer_draw_rect(renderer, ctx, insp_x + 134, vh - 46, 114, 22, 0.52, 0.24, 0.16, 1.0);
+                drawTextCentered(renderer, ctx, insp_x + 191, vh - 40, s_lbl, 1.15, 1.0, 0.9, 0.65, 1.0);
+
                 const hp_ratio = bld.health / bld.max_health;
-                sprite_renderer_draw_rect(renderer, ctx, insp_x + 12, insp_y + 70, 236, 10, 0.24, 0.1, 0.1, 1.0);
-                sprite_renderer_draw_rect(renderer, ctx, insp_x + 13, insp_y + 71, 234 * hp_ratio, 8, 0.15, 0.88, 0.22, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, insp_x + 10, vh - 20, 238, 8, 0.24, 0.1, 0.1, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, insp_x + 11, vh - 19, 236 * hp_ratio, 6, 0.15, 0.88, 0.22, 1.0);
             }
         }
     } else {
