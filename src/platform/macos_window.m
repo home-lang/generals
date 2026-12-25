@@ -268,7 +268,7 @@ typedef struct {
         @"Unit Control:\n"
         @"  Left Click / Drag - Select / Smart Box Select\n"
         @"  Double Click - Select all of same unit type\n"
-        @"  Shift+Click - Add to selection | Shift+Click Build Card - Queue 5x\n"
+        @"  Shift+Click - Add to selection | Queue 5x Units | Chain-Place Buildings\n"
         @"  Right Click - Move / Attack / Harvest / Build / Rally\n"
         @"  G + Click or Shift+Right Click - Attack-Move\n"
         @"  K - Hold Position | L - Cycle Formation | T - Scatter | R / Shift+R - Retreat\n"
