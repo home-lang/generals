@@ -37,6 +37,12 @@ pub const Unit = struct {
     attack_move: bool,
     attack_move_x: f32,
     attack_move_y: f32,
+    patrol_active: bool,
+    patrol_ax: f32,
+    patrol_ay: f32,
+    patrol_bx: f32,
+    patrol_by: f32,
+    patrol_to_b: bool,
     kills: u16,
     veterancy: u8, // 0=Recruit, 1=Veteran, 2=Elite, 3=Heroic
     hold_position: bool,
@@ -81,6 +87,12 @@ pub const Unit = struct {
             .attack_move = false,
             .attack_move_x = clamped_x,
             .attack_move_y = clamped_y,
+            .patrol_active = false,
+            .patrol_ax = clamped_x,
+            .patrol_ay = clamped_y,
+            .patrol_bx = clamped_x,
+            .patrol_by = clamped_y,
+            .patrol_to_b = true,
             .kills = 0,
             .veterancy = 0,
             .hold_position = false,
@@ -116,6 +128,22 @@ pub const Unit = struct {
             }
         } else if (self.waypoint_idx + 1 < self.waypoint_count) {
             self.advanceWaypoint();
+        } else if (self.patrol_active) {
+            // Reached patrol endpoint -> reverse and continue patrolling!
+            const dest_x = if (self.patrol_to_b) self.patrol_bx else self.patrol_ax;
+            const dest_y = if (self.patrol_to_b) self.patrol_by else self.patrol_ay;
+            const pdx = dest_x - self.x;
+            const pdy = dest_y - self.y;
+            if (pdx * pdx + pdy * pdy < 700.0) {
+                self.patrol_to_b = !self.patrol_to_b;
+                const next_x = if (self.patrol_to_b) self.patrol_bx else self.patrol_ax;
+                const next_y = if (self.patrol_to_b) self.patrol_by else self.patrol_ay;
+                self.target_x = next_x;
+                self.target_y = next_y;
+                self.attack_move = true;
+                self.attack_move_x = next_x;
+                self.attack_move_y = next_y;
+            }
         } else if (self.attack_move) {
             const adx = self.attack_move_x - self.x;
             const ady = self.attack_move_y - self.y;
@@ -169,6 +197,25 @@ pub const Unit = struct {
         }
     }
 
+    pub fn patrolTo(self: *Unit, grid: ?*const pathing.NavGrid, dest_x: f32, dest_y: f32) void {
+        const margin = self.size * 0.5 + 8.0;
+        const bx = std.math.clamp(dest_x, margin, types.WORLD_WIDTH - margin);
+        const by = std.math.clamp(dest_y, margin, types.WORLD_HEIGHT - margin);
+        const ax = self.x;
+        const ay = self.y;
+        if (grid) |g| {
+            self.moveToPath(g, bx, by, true);
+        } else {
+            self.attackMoveTo(bx, by);
+        }
+        self.patrol_active = true;
+        self.patrol_ax = ax;
+        self.patrol_ay = ay;
+        self.patrol_bx = bx;
+        self.patrol_by = by;
+        self.patrol_to_b = true;
+    }
+
     pub fn moveToPath(self: *Unit, grid: *const pathing.NavGrid, x: f32, y: f32, is_attack_move: bool) void {
         if (self.is_aircraft) {
             if (is_attack_move) self.attackMoveTo(x, y) else self.moveTo(x, y);
@@ -182,6 +229,7 @@ pub const Unit = struct {
         self.forced_target_unit = null;
         self.forced_target_building = null;
         self.hold_position = false;
+        self.patrol_active = false;
         self.attack_move = is_attack_move;
         if (is_attack_move) {
             self.attack_move_x = self.waypoints[count - 1][0];
@@ -198,6 +246,7 @@ pub const Unit = struct {
         self.forced_target_unit = null;
         self.forced_target_building = null;
         self.attack_move = false;
+        self.patrol_active = false;
         self.hold_position = false;
     }
 
@@ -210,6 +259,7 @@ pub const Unit = struct {
         self.waypoint_count = 0;
         self.waypoint_idx = 0;
         self.attack_move = true;
+        self.patrol_active = false;
         self.attack_move_x = cx;
         self.attack_move_y = cy;
         self.forced_target_unit = null;
@@ -245,6 +295,7 @@ pub const Unit = struct {
         self.forced_target_unit = null;
         self.forced_target_building = null;
         self.attack_move = false;
+        self.patrol_active = false;
     }
 
     pub fn isIdle(self: *const Unit) bool {
@@ -548,4 +599,17 @@ test "critically damaged ground vehicles suffer speed penalty until repaired" {
     healthy.update(1.0);
     damaged.update(1.0);
     try std.testing.expect(damaged.x < healthy.x - 5.0);
+}
+
+test "patrol unit reaches destination B and automatically loops back toward A" {
+    var scout = Unit.create(200, 200, .USA, .Humvee);
+    scout.patrolTo(null, 320, 200);
+    try std.testing.expect(scout.patrol_active and scout.patrol_to_b);
+    // Advance until scout reaches (320, 200) and reverses direction
+    for (0..30) |_| {
+        scout.update(0.1);
+    }
+    try std.testing.expect(scout.patrol_active);
+    try std.testing.expect(!scout.patrol_to_b);
+    try std.testing.expectApproxEqAbs(@as(f32, 200.0), scout.attack_move_x, 1.0);
 }

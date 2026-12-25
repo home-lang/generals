@@ -65,6 +65,7 @@ const MacOSWindow = extern struct {
     key_t_pressed: bool,
     key_l_pressed: bool,
     key_u_pressed: bool,
+    key_j_pressed: bool,
     key_slash_pressed: bool,
     key_f1_pressed: bool,
     key_f2_pressed: bool,
@@ -581,8 +582,9 @@ const MainState = struct {
     // Combat system (projectiles, building combat, turrets, counters)
     combat_system: game.CombatSystem,
 
-    // Attack-move targeting mode, Formation & Overlays
+    // Attack-move targeting mode, Patrol mode, Formation & Overlays
     attack_move_mode: bool,
+    patrol_mode: bool,
     show_intel_overlay: bool,
     show_help_overlay: bool,
     formation: Formation,
@@ -711,6 +713,7 @@ const MainState = struct {
             .rng_seed = 0x1337C0DE,
             .combat_system = game.CombatSystem.init(),
             .attack_move_mode = false,
+            .patrol_mode = false,
             .show_intel_overlay = false,
             .show_help_overlay = false,
             .formation = .Line,
@@ -823,6 +826,7 @@ const MainState = struct {
         self.shake_offset_y = 0;
         self.combat_system = game.CombatSystem.init();
         self.attack_move_mode = false;
+        self.patrol_mode = false;
         self.show_intel_overlay = false;
         self.show_help_overlay = false;
 
@@ -1411,6 +1415,23 @@ const MainState = struct {
         playAudioCue(if (attack_move) .UnitAttack else .UnitMove, self.game_state.player_faction);
     }
 
+    pub fn patrolSelectedUnits(self: *MainState, target_x: f32, target_y: f32) void {
+        var idx_i: usize = 0;
+        for (self.selected_units[0..self.selected_unit_count]) |unit_idx| {
+            if (self.game_state.unit_manager.getUnit(unit_idx)) |u| {
+                if (!u.is_alive or u.unit_type == .Worker) continue;
+                const ox = @as(f32, @floatFromInt(@mod(@as(i32, @intCast(idx_i)), 4))) * 30.0 - 45.0;
+                const oy = @as(f32, @floatFromInt(idx_i / 4)) * 30.0 - 15.0;
+                u.patrolTo(&self.nav_grid, target_x + ox, target_y + oy);
+                idx_i += 1;
+            }
+        }
+        if (idx_i > 0) {
+            self.addOrderMarker(target_x, target_y, false);
+            playAudioCue(.UnitMove, self.game_state.player_faction);
+        }
+    }
+
     pub fn focusFireUnit(self: *MainState, enemy_idx: usize) void {
         const enemy_opt = self.game_state.unit_manager.getUnitConst(enemy_idx);
         for (self.selected_units[0..self.selected_unit_count]) |idx| {
@@ -1964,6 +1985,32 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
         }
     }
 
+    // Handle Patrol targeting mode (J + click anywhere or on minimap!)
+    if (state.patrol_mode and state.selected_unit_count > 0) {
+        if (right_clicked) {
+            state.patrol_mode = false;
+            return;
+        }
+        if (left_clicked) {
+            var pwx = world_x;
+            var pwy = world_y;
+            var ok = mouse_y > 40 and mouse_y < hud_top and !in_minimap;
+            if (in_minimap) {
+                const inner_x = std.math.clamp((mouse_x - (mm.x + 5.0)) / (mm.w - 10.0), 0.0, 1.0);
+                const inner_y = std.math.clamp((mouse_y - (mm.y + 5.0)) / (mm.h - 10.0), 0.0, 1.0);
+                pwx = inner_x * game.WORLD_WIDTH;
+                pwy = inner_y * game.WORLD_HEIGHT;
+                ok = true;
+            }
+            if (ok) {
+                state.patrolSelectedUnits(pwx, pwy);
+                state.patrol_mode = false;
+                state.notifyEva("SQUAD PATROLLING ROUTE", false);
+                return;
+            }
+        }
+    }
+
     // Handle General's Power targeting mode
     if (state.powers.targeting != null) {
         if (right_clicked or window.key_escape_pressed) {
@@ -2095,12 +2142,22 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
     }
     if (window.key_g_pressed and state.selected_unit_count > 0) {
         state.attack_move_mode = !state.attack_move_mode;
+        if (state.attack_move_mode) state.patrol_mode = false;
+    }
+    if (window.key_j_pressed and state.selected_unit_count > 0) {
+        state.patrol_mode = !state.patrol_mode;
+        if (state.patrol_mode) {
+            state.attack_move_mode = false;
+            state.notifyEva("PATROL MODE: CLICK DESTINATION TO LOOP GUARD", false);
+        }
     }
     if (window.key_escape_pressed) {
         if (state.show_help_overlay) {
             state.show_help_overlay = false;
         } else if (state.show_intel_overlay) {
             state.show_intel_overlay = false;
+        } else if (state.patrol_mode) {
+            state.patrol_mode = false;
         } else if (state.attack_move_mode) {
             state.attack_move_mode = false;
         } else if (state.selected_unit_count > 0 or state.game_state.selected_building_index != null) {
@@ -3835,6 +3892,12 @@ fn renderGame(renderer: *SpriteRenderer, state: *const MainState) void {
             sprite_renderer_draw_line(renderer, &ctx, mx - 82, my, mx + 82, my, 2.5, 1.0, 0.22, 0.12, 0.9);
             sprite_renderer_draw_line(renderer, &ctx, mx, my - 82, mx, my + 82, 2.5, 1.0, 0.22, 0.12, 0.9);
         }
+    } else if (state.patrol_mode) {
+        const mx = state.current_mouse_x;
+        const my = state.current_mouse_y;
+        sprite_renderer_draw_selection_circle(renderer, &ctx, mx, my, 16, 0.2, 0.85, 1.0, 0.95);
+        sprite_renderer_draw_line(renderer, &ctx, mx - 22, my, mx + 22, my, 2.0, 0.2, 0.85, 1.0, 0.95);
+        sprite_renderer_draw_line(renderer, &ctx, mx, my - 22, mx, my + 22, 2.0, 0.2, 0.85, 1.0, 0.95);
     } else if (state.attack_move_mode) {
         const mx = state.current_mouse_x;
         const my = state.current_mouse_y;
@@ -4962,6 +5025,17 @@ fn renderSelectedCommandPaths(renderer: *SpriteRenderer, ctx: *RenderContext, st
             }
         }
 
+        if (unit.patrol_active) {
+            const ax = state.worldToScreenX(unit.patrol_ax);
+            const ay = state.worldToScreenY(unit.patrol_ay);
+            const bx = state.worldToScreenX(unit.patrol_bx);
+            const by = state.worldToScreenY(unit.patrol_by);
+            sprite_renderer_draw_line(renderer, ctx, ax, ay, bx, by, 2.0, 0.22, 0.86, 1.0, 0.55);
+            sprite_renderer_draw_selection_circle(renderer, ctx, ax, ay, 7.0, 0.22, 0.86, 1.0, 0.7);
+            sprite_renderer_draw_selection_circle(renderer, ctx, bx, by, 7.0, 0.22, 0.86, 1.0, 0.7);
+            continue;
+        }
+
         if (unit.isIdle() and unit.waypoint_count == 0) continue;
 
         var prev_x = state.worldToScreenX(unit.x);
@@ -5783,8 +5857,9 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
                     3 => "HEROIC",
                     else => "RECRUIT",
                 };
+                const stance_tag: []const u8 = if (unit.patrol_active) " [PTL]" else if (unit.hold_position) " [HLD]" else "";
                 var vbuf: [48]u8 = undefined;
-                const vet_str = std.fmt.bufPrint(&vbuf, "{s} K:{d}{s}", .{ rank_name, unit.kills, if (unit.hold_position) " [HLD]" else "" }) catch "";
+                const vet_str = std.fmt.bufPrint(&vbuf, "{s} K:{d}{s}", .{ rank_name, unit.kills, stance_tag }) catch "";
                 drawText(renderer, ctx, insp_x + 10, insp_y + 40, vet_str, 1.1, 0.96, 0.82, 0.25, 1.0);
 
                 // Clickable ATK, HOLD, STOP buttons

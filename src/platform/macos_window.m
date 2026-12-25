@@ -59,6 +59,7 @@ typedef struct {
     bool key_t_pressed;
     bool key_l_pressed;
     bool key_u_pressed;
+    bool key_j_pressed;
     bool key_slash_pressed;
     bool key_f1_pressed;
     bool key_f2_pressed;
@@ -714,6 +715,7 @@ bool macos_window_poll_events(MacOSWindow *window) {
         window->key_t_pressed = false;
         window->key_l_pressed = false;
         window->key_u_pressed = false;
+        window->key_j_pressed = false;
         window->key_slash_pressed = false;
         window->key_f1_pressed = false;
         window->key_f2_pressed = false;
@@ -806,6 +808,7 @@ bool macos_window_poll_events(MacOSWindow *window) {
                     if (keyCode == 17) window->key_t_pressed = true;       // T (Scatter!)
                     if (keyCode == 37) window->key_l_pressed = true;       // L (Cycle Formation)
                     if (keyCode == 32) window->key_u_pressed = true;       // U (Emergency Repair Power)
+                    if (keyCode == 38) window->key_j_pressed = true;       // J (Patrol Mode)
                     if (keyCode == 44) window->key_slash_pressed = true;   // / or ? (In-Game Controls Help)
                     if (keyCode == 122) window->key_f1_pressed = true;     // F1 (Command Center)
                     if (keyCode == 120) window->key_f2_pressed = true;     // F2 (Barracks)
