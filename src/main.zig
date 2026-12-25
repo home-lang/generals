@@ -535,9 +535,10 @@ const MainState = struct {
     // Construction
     construction_manager: game.ConstructionManager,
 
-    // Victory conditions, Generals Powers, Crates & A* NavGrid
+    // Victory conditions, Generals Powers, Generals Rank, Crates & A* NavGrid
     victory_checker: game.VictoryChecker,
     powers: game.GeneralsPowers,
+    general_rank: game.GeneralsRank,
     crate_manager: game.CrateManager,
     nav_grid: game.NavGrid,
 
@@ -622,6 +623,7 @@ const MainState = struct {
             .construction_manager = game.ConstructionManager.init(),
             .victory_checker = game.VictoryChecker.init(),
             .powers = game.GeneralsPowers.init(.USA),
+            .general_rank = game.GeneralsRank.init(),
             .crate_manager = game.CrateManager.init(),
             .nav_grid = game.NavGrid.buildFromMap(.DesertFury),
             .is_running = true,
@@ -719,6 +721,7 @@ const MainState = struct {
         self.victory_checker = game.VictoryChecker.init();
         self.victory_checker.victory_condition = self.menu_victory_mode;
         self.powers = game.GeneralsPowers.init(faction);
+        self.general_rank = game.GeneralsRank.init();
         self.crate_manager = game.CrateManager.init();
         // Initial contested battlefield crates (clear of all map obstacles & river!)
         const center_crate_x: f32 = if (self.current_map == .TwinRivers) 1065.0 else 960.0;
@@ -749,6 +752,29 @@ const MainState = struct {
         self.eva_message = msg;
         self.eva_timer = if (is_alert) 3.8 else 2.8;
         self.eva_is_alert = is_alert;
+    }
+
+    pub fn awardGeneralXp(self: *MainState, amount: u32) void {
+        if (self.general_rank.addXp(amount)) |new_rank| {
+            self.notifyEva(game.GeneralsRank.perkBanner(new_rank), false);
+            playAudioCue(.UnitPromoted, self.game_state.player_faction);
+            switch (new_rank) {
+                2 => self.game_state.player_money += 300,
+                4 => self.game_state.player_money += 600,
+                5 => {
+                    for (self.game_state.unit_manager.getUnits()) |*u| {
+                        if (u.is_alive and u.faction == self.game_state.player_faction) {
+                            u.health = u.max_health;
+                            if (u.damage > 0) {
+                                u.base_damage *= 1.12;
+                                u.damage *= 1.12;
+                            }
+                        }
+                    }
+                },
+                else => {},
+            }
+        }
     }
 
     pub fn screenToWorldX(self: *const MainState, sx: f32) f32 {
@@ -2144,11 +2170,15 @@ fn updateGame(state: *MainState, dt: f32) void {
     // Combat system (units vs units, units vs buildings, defense turrets, projectiles)
     processCombat(state, dt);
 
-    // Update production (player) & auto-register spawned workers + A* rally pathing!
-    if (state.game_state.updateProduction(dt)) |spawned| {
+    // Update production (player) & auto-register spawned workers + A* rally pathing + Rank 3 Veteran training!
+    if (state.game_state.updateProduction(dt * state.general_rank.productionSpeedMult())) |spawned| {
         if (spawned.unit_type == .Worker) {
             _ = state.worker_manager.registerWorker(spawned.unit_idx);
         } else if (state.game_state.unit_manager.getUnit(spawned.unit_idx)) |u| {
+            if (state.general_rank.trainsVeterans()) {
+                _ = u.addKill();
+                _ = u.addKill();
+            }
             if (u.attack_move) {
                 u.moveToPath(&state.nav_grid, u.attack_move_x, u.attack_move_y, true);
             }
@@ -2178,13 +2208,16 @@ fn updateGame(state: *MainState, dt: f32) void {
     if (ai_built_any) state.rebuildNavGrid();
 
     // Update Generals Powers & Hard AI telegraphed tactical strikes
-    if (state.powers.update(dt, &state.game_state.unit_manager, &state.game_state.building_manager)) |ev| {
+    if (state.powers.updateWithRate(dt, state.general_rank.powerCooldownMult(), &state.game_state.unit_manager, &state.game_state.building_manager)) |ev| {
         state.addExplosion(ev.x, ev.y, ev.radius * 0.85);
         state.addCrater(ev.x, ev.y, ev.radius * 0.45);
         state.triggerShake(ev.x, ev.y, 7.0, 0.28);
         playAudioCue(.SuperweaponImpact, state.game_state.player_faction);
         state.enemies_destroyed += ev.kills;
         state.buildings_destroyed += ev.buildings_razed;
+        if (ev.kills > 0 or ev.buildings_razed > 0) {
+            state.awardGeneralXp(ev.kills * 15 + ev.buildings_razed * 40);
+        }
         if (ev.buildings_razed > 0) state.rebuildNavGrid();
     }
     updateHardAIStrike(state, dt);
@@ -2212,6 +2245,7 @@ fn updateGame(state: *MainState, dt: f32) void {
                 state.notifyEva("OIL DERRICK CAPTURED! +$250 + PASSIVE INCOME", false);
                 state.addFloatingText(oev.x, oev.y - 22, "+$250 CAPTURED!", 1.0, 0.88, 0.2);
                 playAudioCue(.BuildingCaptured, state.game_state.player_faction);
+                state.awardGeneralXp(35);
             } else {
                 state.notifyEva("ENEMY CAPTURED AN OIL DERRICK!", true);
             }
@@ -2251,6 +2285,7 @@ fn updateGame(state: *MainState, dt: f32) void {
             };
             state.addFloatingText(pickup.x, pickup.y - 12, popup, col[0], col[1], col[2]);
             state.spawnExplosionBurst(pickup.x, pickup.y, 10);
+            state.awardGeneralXp(20);
         }
     }
 
@@ -2725,6 +2760,7 @@ fn processCombat(state: *MainState, dt: f32) void {
                 } else {
                     state.enemies_destroyed += 1;
                     state.powers.onEnemyKilled(2.5);
+                    state.awardGeneralXp(15);
                     if (state.enemies_destroyed % 4 == 0) {
                         _ = state.crate_manager.spawnCrate(ev.x, ev.y, .Salvage);
                     }
@@ -2746,6 +2782,7 @@ fn processCombat(state: *MainState, dt: f32) void {
                 } else {
                     state.buildings_destroyed += 1;
                     state.powers.onEnemyKilled(6.0);
+                    state.awardGeneralXp(40);
                     _ = state.crate_manager.spawnCrate(ev.x, ev.y, .Cash);
                 }
                 if (state.game_state.selected_building_index) |sel_idx| {
@@ -3249,9 +3286,9 @@ fn renderIntelOverlay(renderer: *SpriteRenderer, ctx: *RenderContext, state: *co
     }
 
     // Player combat & tech summary
-    var sbuf: [72]u8 = undefined;
-    const sstr = std.fmt.bufPrint(&sbuf, "TRAINED: {d}  |  KILLS: {d}  |  RAZED: {d}", .{ state.units_trained, state.enemies_destroyed, state.buildings_destroyed }) catch "";
-    drawTextCentered(renderer, ctx, cx, y + 210, sstr, 1.4, 0.96, 0.84, 0.28, 1.0);
+    var sbuf: [84]u8 = undefined;
+    const sstr = std.fmt.bufPrint(&sbuf, "{s} ({d}XP)  |  KILLS: {d}  |  RAZED: {d}", .{ state.general_rank.title(), state.general_rank.xp, state.enemies_destroyed, state.buildings_destroyed }) catch "";
+    drawTextCentered(renderer, ctx, cx, y + 210, sstr, 1.35, 0.96, 0.84, 0.28, 1.0);
 
     var ubuf: [72]u8 = undefined;
     const ustr = std.fmt.bufPrint(&ubuf, "ARMOR +25%: {s}  |  WEAPONS +25%: {s}", .{
@@ -4236,6 +4273,20 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
     sprite_renderer_draw_rect(renderer, ctx, 534, 7, 104, 26, 0.26, 0.22, 0.12, 0.95);
     const dzr_str = std.fmt.bufPrint(&dbuf, "DOZER:{d}", .{worker_cnt}) catch "DOZER";
     drawTextCentered(renderer, ctx, 586, 14, dzr_str, 1.4, 0.98, 0.84, 0.25, 1.0);
+
+    // Generals Rank & Experience progress badge (hidden only on very narrow windows)
+    if (vw >= 1180) {
+        const rx: f32 = 646;
+        const rw: f32 = 134;
+        sprite_renderer_draw_rect(renderer, ctx, rx, 7, rw, 26, 0.15, 0.13, 0.19, 0.95);
+        sprite_renderer_draw_rect(renderer, ctx, rx, 7, rw, 2, 0.96, 0.78, 0.2, 0.9);
+        var rbuf: [24]u8 = undefined;
+        const rstr = std.fmt.bufPrint(&rbuf, "* {s} *", .{state.general_rank.title()}) catch "RANK 1";
+        drawTextCentered(renderer, ctx, rx + rw * 0.5, 11, rstr, 1.1, 0.98, 0.84, 0.24, 1.0);
+        const xp_fill = state.general_rank.progressToNext();
+        sprite_renderer_draw_rect(renderer, ctx, rx + 8, 25, rw - 16, 5, 0.08, 0.09, 0.12, 1.0);
+        sprite_renderer_draw_rect(renderer, ctx, rx + 9, 26, (rw - 18) * xp_fill, 3, 0.96, 0.76, 0.18, 1.0);
+    }
 
     // Right side status: clickable INTEL, PAUSE & SFX pills, Speed & Match Timer
     sprite_renderer_draw_rect(renderer, ctx, vw - 406, 7, 88, 26, if (state.show_intel_overlay) 0.2 else 0.16, if (state.show_intel_overlay) 0.55 else 0.22, if (state.show_intel_overlay) 0.72 else 0.3, 0.95);

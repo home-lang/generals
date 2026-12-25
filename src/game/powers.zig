@@ -5,6 +5,76 @@ const units = @import("units.zig");
 const buildings = @import("buildings.zig");
 const fog = @import("fog.zig");
 
+pub const GeneralsRank = struct {
+    xp: u32,
+    rank: u8, // 1..5
+
+    pub const THRESHOLDS = [_]u32{ 0, 100, 260, 480, 800 };
+
+    pub fn init() GeneralsRank {
+        return .{ .xp = 0, .rank = 1 };
+    }
+
+    /// Adds XP and returns the newly reached rank (2..5) if promoted.
+    pub fn addXp(self: *GeneralsRank, amount: u32) ?u8 {
+        self.xp +|= amount;
+        var new_rank: u8 = 1;
+        for (THRESHOLDS, 0..) |thresh, idx| {
+            if (self.xp >= thresh) {
+                new_rank = @intCast(idx + 1);
+            }
+        }
+        if (new_rank > self.rank) {
+            self.rank = new_rank;
+            return new_rank;
+        }
+        return null;
+    }
+
+    pub fn progressToNext(self: *const GeneralsRank) f32 {
+        if (self.rank >= 5) return 1.0;
+        const cur_min = THRESHOLDS[self.rank - 1];
+        const next_min = THRESHOLDS[self.rank];
+        if (next_min <= cur_min) return 1.0;
+        return std.math.clamp(
+            @as(f32, @floatFromInt(self.xp -| cur_min)) / @as(f32, @floatFromInt(next_min - cur_min)),
+            0.0,
+            1.0,
+        );
+    }
+
+    pub fn powerCooldownMult(self: *const GeneralsRank) f32 {
+        return if (self.rank >= 2) 1.25 else 1.0;
+    }
+
+    pub fn trainsVeterans(self: *const GeneralsRank) bool {
+        return self.rank >= 3;
+    }
+
+    pub fn productionSpeedMult(self: *const GeneralsRank) f32 {
+        return if (self.rank >= 4) 1.25 else 1.0;
+    }
+
+    pub fn title(self: *const GeneralsRank) []const u8 {
+        return switch (self.rank) {
+            1 => "RANK 1",
+            2 => "RANK 2",
+            3 => "RANK 3",
+            4 => "RANK 4",
+            else => "RANK 5",
+        };
+    }
+
+    pub fn perkBanner(new_rank: u8) []const u8 {
+        return switch (new_rank) {
+            2 => "PROMOTED TO 2-STAR GENERAL! +$300 & FASTER POWERS",
+            3 => "PROMOTED TO 3-STAR GENERAL! NEW UNITS TRAIN VETERAN",
+            4 => "PROMOTED TO 4-STAR GENERAL! +$600 & +25% BUILD SPEED",
+            else => "PROMOTED TO 5-STAR GENERAL! ARMY HEALED & +12% DMG!",
+        };
+    }
+};
+
 pub const PowerKind = enum {
     SpySatellite,
     FactionStrike,
@@ -165,8 +235,18 @@ pub const GeneralsPowers = struct {
         unit_manager: *units.UnitManager,
         building_manager: *buildings.BuildingManager,
     ) ?PowerStrikeEvent {
-        if (self.spy_cooldown > 0) self.spy_cooldown = @max(0.0, self.spy_cooldown - dt);
-        if (self.strike_cooldown > 0) self.strike_cooldown = @max(0.0, self.strike_cooldown - dt);
+        return self.updateWithRate(dt, 1.0, unit_manager, building_manager);
+    }
+
+    pub fn updateWithRate(
+        self: *GeneralsPowers,
+        dt: f32,
+        recharge_mult: f32,
+        unit_manager: *units.UnitManager,
+        building_manager: *buildings.BuildingManager,
+    ) ?PowerStrikeEvent {
+        if (self.spy_cooldown > 0) self.spy_cooldown = @max(0.0, self.spy_cooldown - dt * recharge_mult);
+        if (self.strike_cooldown > 0) self.strike_cooldown = @max(0.0, self.strike_cooldown - dt * recharge_mult);
 
         if (self.reveal.is_active) {
             self.reveal.timer -= dt;
@@ -285,4 +365,23 @@ test "generals spy satellite reveals fog and particle cannon damages enemies" {
         _ = gp.update(0.2, &um, &bm);
     }
     try std.testing.expect(!um.units[enemy_idx].is_alive);
+}
+
+test "generals rank levels up cleanly and unlocks perks" {
+    var gr = GeneralsRank.init();
+    try std.testing.expectEqual(@as(u8, 1), gr.rank);
+    try std.testing.expect(!gr.trainsVeterans());
+
+    try std.testing.expectEqual(@as(?u8, null), gr.addXp(50));
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), gr.progressToNext(), 0.01);
+
+    try std.testing.expectEqual(@as(?u8, 2), gr.addXp(60));
+    try std.testing.expect(gr.powerCooldownMult() > 1.0);
+
+    try std.testing.expectEqual(@as(?u8, 3), gr.addXp(160));
+    try std.testing.expect(gr.trainsVeterans());
+
+    try std.testing.expectEqual(@as(?u8, 5), gr.addXp(600));
+    try std.testing.expect(gr.productionSpeedMult() > 1.0);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), gr.progressToNext(), 0.01);
 }

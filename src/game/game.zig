@@ -75,6 +75,7 @@ pub const GameResult = victory.GameResult;
 pub const VictoryCondition = victory.VictoryCondition;
 
 pub const GeneralsPowers = powers.GeneralsPowers;
+pub const GeneralsRank = powers.GeneralsRank;
 pub const PowerKind = powers.PowerKind;
 
 pub const CrateManager = crates.CrateManager;
