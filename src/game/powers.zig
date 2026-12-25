@@ -77,7 +77,17 @@ pub const GeneralsRank = struct {
 
 pub const PowerKind = enum {
     SpySatellite,
+    EmergencyRepair,
     FactionStrike,
+};
+
+pub const ActiveRepairPulse = struct {
+    x: f32,
+    y: f32,
+    radius: f32,
+    timer: f32,
+    max_timer: f32,
+    is_active: bool,
 };
 
 pub const ActiveReveal = struct {
@@ -112,10 +122,13 @@ pub const GeneralsPowers = struct {
     faction: types.Faction,
     spy_cooldown: f32,
     spy_max_cooldown: f32,
+    repair_cooldown: f32,
+    repair_max_cooldown: f32,
     strike_cooldown: f32,
     strike_max_cooldown: f32,
     targeting: ?PowerKind,
     reveal: ActiveReveal,
+    repair_pulse: ActiveRepairPulse,
     strike: ActiveStrike,
 
     pub fn init(faction: types.Faction) GeneralsPowers {
@@ -123,10 +136,13 @@ pub const GeneralsPowers = struct {
             .faction = faction,
             .spy_cooldown = 0.0, // Ready at start!
             .spy_max_cooldown = 30.0,
+            .repair_cooldown = 10.0, // Available early for frontline micro!
+            .repair_max_cooldown = 45.0,
             .strike_cooldown = 18.0, // Available quickly for exciting skirmishes
             .strike_max_cooldown = 60.0,
             .targeting = null,
             .reveal = .{ .x = 0, .y = 0, .radius = 380, .timer = 0, .max_timer = 15.0, .is_active = false },
+            .repair_pulse = .{ .x = 0, .y = 0, .radius = 210, .timer = 0, .max_timer = 1.6, .is_active = false },
             .strike = .{ .x = 0, .y = 0, .faction = faction, .timer = 0, .max_timer = 4.0, .tick_timer = 0, .is_active = false },
         };
     }
@@ -143,6 +159,10 @@ pub const GeneralsPowers = struct {
         return self.spy_cooldown <= 0.0;
     }
 
+    pub fn repairReady(self: *const GeneralsPowers) bool {
+        return self.repair_cooldown <= 0.0;
+    }
+
     pub fn strikeReady(self: *const GeneralsPowers) bool {
         return self.strike_cooldown <= 0.0;
     }
@@ -155,6 +175,7 @@ pub const GeneralsPowers = struct {
     pub fn beginTargeting(self: *GeneralsPowers, kind: PowerKind) bool {
         const ready = switch (kind) {
             .SpySatellite => self.spyReady(),
+            .EmergencyRepair => self.repairReady(),
             .FactionStrike => self.strikeReady(),
         };
         if (!ready) return false;
@@ -172,6 +193,16 @@ pub const GeneralsPowers = struct {
         world_y: f32,
         unit_manager: *units.UnitManager,
     ) ?PowerKind {
+        return self.activateWithBuildings(world_x, world_y, unit_manager, null);
+    }
+
+    pub fn activateWithBuildings(
+        self: *GeneralsPowers,
+        world_x: f32,
+        world_y: f32,
+        unit_manager: *units.UnitManager,
+        building_manager: ?*buildings.BuildingManager,
+    ) ?PowerKind {
         const kind = self.targeting orelse return null;
         const cx = std.math.clamp(world_x, 40.0, types.WORLD_WIDTH - 40.0);
         const cy = std.math.clamp(world_y, 40.0, types.WORLD_HEIGHT - 40.0);
@@ -188,6 +219,32 @@ pub const GeneralsPowers = struct {
                     .max_timer = 15.0,
                     .is_active = true,
                 };
+            },
+            .EmergencyRepair => {
+                self.repair_cooldown = self.repair_max_cooldown;
+                const radius: f32 = 210.0;
+                self.repair_pulse = .{
+                    .x = cx,
+                    .y = cy,
+                    .radius = radius,
+                    .timer = 1.6,
+                    .max_timer = 1.6,
+                    .is_active = true,
+                };
+                for (unit_manager.getUnits()) |*u| {
+                    if (!u.is_alive or u.faction != self.faction) continue;
+                    if (u.distanceToPoint(cx, cy) <= radius) {
+                        u.health = @min(u.max_health, u.health + u.max_health * 0.65);
+                    }
+                }
+                if (building_manager) |bm| {
+                    for (bm.getBuildings()) |*b| {
+                        if (!b.is_alive or b.faction != self.faction) continue;
+                        if (b.distanceToPoint(cx, cy) <= radius) {
+                            b.health = @min(b.max_health, b.health + b.max_health * 0.35);
+                        }
+                    }
+                }
             },
             .FactionStrike => {
                 self.strike_cooldown = self.strike_max_cooldown;
@@ -246,12 +303,19 @@ pub const GeneralsPowers = struct {
         building_manager: *buildings.BuildingManager,
     ) ?PowerStrikeEvent {
         if (self.spy_cooldown > 0) self.spy_cooldown = @max(0.0, self.spy_cooldown - dt * recharge_mult);
+        if (self.repair_cooldown > 0) self.repair_cooldown = @max(0.0, self.repair_cooldown - dt * recharge_mult);
         if (self.strike_cooldown > 0) self.strike_cooldown = @max(0.0, self.strike_cooldown - dt * recharge_mult);
 
         if (self.reveal.is_active) {
             self.reveal.timer -= dt;
             if (self.reveal.timer <= 0) {
                 self.reveal.is_active = false;
+            }
+        }
+        if (self.repair_pulse.is_active) {
+            self.repair_pulse.timer -= dt;
+            if (self.repair_pulse.timer <= 0) {
+                self.repair_pulse.is_active = false;
             }
         }
 
@@ -384,4 +448,25 @@ test "generals rank levels up cleanly and unlocks perks" {
     try std.testing.expectEqual(@as(?u8, 5), gr.addXp(600));
     try std.testing.expect(gr.productionSpeedMult() > 1.0);
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), gr.progressToNext(), 0.01);
+}
+
+test "emergency repair power heals friendly units and buildings in zone while ignoring enemies" {
+    var gp = GeneralsPowers.init(.USA);
+    var um = units.UnitManager.init();
+    var bm = buildings.BuildingManager.init();
+
+    const ally_tank = um.addUnit(units.Unit.create(500, 500, .USA, .Crusader)).?;
+    const enemy_tank = um.addUnit(units.Unit.create(520, 500, .China, .Battlemaster)).?;
+    const ally_bld = bm.addBuilding(buildings.Building.create(480, 480, .WarFactory, .USA)).?;
+    um.units[ally_tank].health = 30.0;
+    um.units[enemy_tank].health = 30.0;
+    bm.buildings[ally_bld].health = 400.0;
+
+    gp.repair_cooldown = 0.0;
+    try std.testing.expect(gp.beginTargeting(.EmergencyRepair));
+    try std.testing.expectEqual(PowerKind.EmergencyRepair, gp.activateWithBuildings(500, 500, &um, &bm).?);
+    try std.testing.expect(um.units[ally_tank].health > 140.0);
+    try std.testing.expect(bm.buildings[ally_bld].health > 800.0);
+    try std.testing.expectApproxEqAbs(@as(f32, 30.0), um.units[enemy_tank].health, 0.01);
+    try std.testing.expect(gp.repair_pulse.is_active);
 }

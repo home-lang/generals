@@ -64,6 +64,7 @@ const MacOSWindow = extern struct {
     key_i_pressed: bool,
     key_t_pressed: bool,
     key_l_pressed: bool,
+    key_u_pressed: bool,
     key_slash_pressed: bool,
     key_f1_pressed: bool,
     key_f2_pressed: bool,
@@ -1023,9 +1024,9 @@ const MainState = struct {
         const compact = vw < 1180.0;
         const queue_x: f32 = 442.0;
         const queue_w: f32 = if (compact) 104.0 else 136.0;
-        const pwr_btn_w: f32 = if (compact) 78.0 else 92.0;
-        const pwr_gap: f32 = if (compact) 4.0 else 6.0;
-        const pwr_total = pwr_btn_w * 2.0 + pwr_gap;
+        const pwr_btn_w: f32 = if (compact) 62.0 else 76.0;
+        const pwr_gap: f32 = 4.0;
+        const pwr_total = pwr_btn_w * 3.0 + pwr_gap * 2.0;
         const pwr_x = mm_x - pwr_total - 8.0;
         const insp_x = queue_x + queue_w + 8.0;
         const avail_insp = pwr_x - insp_x - 8.0;
@@ -1876,6 +1877,14 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
             state.notifyEva("SPY SATELLITE RECHARGING", true);
         }
     }
+    if (window.key_u_pressed) {
+        if (state.powers.beginTargeting(.EmergencyRepair)) {
+            state.attack_move_mode = false;
+            state.notifyEva("EMERGENCY REPAIR: CLICK TARGET ZONE", false);
+        } else {
+            state.notifyEva("EMERGENCY REPAIR RECHARGING", true);
+        }
+    }
     if (window.key_b_pressed) {
         if (state.powers.beginTargeting(.FactionStrike)) {
             state.attack_move_mode = false;
@@ -1903,11 +1912,17 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                 valid_click = true;
             }
             if (valid_click) {
-                if (state.powers.activateAt(target_wx, target_wy, &state.game_state.unit_manager)) |kind| {
+                if (state.powers.activateWithBuildings(target_wx, target_wy, &state.game_state.unit_manager, &state.game_state.building_manager)) |kind| {
                     switch (kind) {
                         .SpySatellite => {
                             state.notifyEva("SPY SATELLITE ONLINE!", false);
                             playAudioCue(.RadarPing, state.game_state.player_faction);
+                        },
+                        .EmergencyRepair => {
+                            state.notifyEva("EMERGENCY FIELD REPAIR DEPLOYED!", false);
+                            state.addFloatingText(target_wx, target_wy - 18, "+REPAIRED!", 0.25, 1.0, 0.45);
+                            playAudioCue(.ConstructionComplete, state.game_state.player_faction);
+                            state.addOrderMarker(target_wx, target_wy, false);
                         },
                         .FactionStrike => {
                             state.notifyEva("GENERAL'S STRIKE LAUNCHED!", true);
@@ -2308,10 +2323,11 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                 }
             }
 
-            // Check Generals Powers HUD buttons (shared HudLayout!)
+            // Check Generals Powers HUD buttons (3 buttons: [V] Spy, [U] Repair, [B] Strike!)
             const pwr_x = hud.pwr_x;
             const pwr_w = hud.pwr_btn_w;
             const pwr_2x = pwr_x + pwr_w + hud.pwr_gap;
+            const pwr_3x = pwr_2x + pwr_w + hud.pwr_gap;
             if (hud.show_powers and mouse_x >= pwr_x and mouse_x <= pwr_x + pwr_w) {
                 if (state.powers.beginTargeting(.SpySatellite)) {
                     state.notifyEva("SPY SATELLITE: CLICK TARGET", false);
@@ -2319,6 +2335,12 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                     state.notifyEva("SPY SATELLITE RECHARGING", true);
                 }
             } else if (hud.show_powers and mouse_x >= pwr_2x and mouse_x <= pwr_2x + pwr_w) {
+                if (state.powers.beginTargeting(.EmergencyRepair)) {
+                    state.notifyEva("EMERGENCY REPAIR: CLICK TARGET", false);
+                } else {
+                    state.notifyEva("EMERGENCY REPAIR RECHARGING", true);
+                }
+            } else if (hud.show_powers and mouse_x >= pwr_3x and mouse_x <= pwr_3x + pwr_w) {
                 if (state.powers.beginTargeting(.FactionStrike)) {
                     state.notifyEva("GENERAL'S STRIKE: CLICK TARGET", false);
                 } else {
@@ -3708,6 +3730,11 @@ fn renderGame(renderer: *SpriteRenderer, state: *const MainState) void {
             sprite_renderer_draw_selection_circle(renderer, &ctx, mx, my, 16, 0.2, 0.85, 1.0, 0.95);
             sprite_renderer_draw_line(renderer, &ctx, mx - 50, my, mx + 50, my, 2.0, 0.2, 0.85, 1.0, 0.85);
             sprite_renderer_draw_line(renderer, &ctx, mx, my - 50, mx, my + 50, 2.0, 0.2, 0.85, 1.0, 0.85);
+        } else if (kind == .EmergencyRepair) {
+            sprite_renderer_draw_selection_circle(renderer, &ctx, mx, my, 210, 0.2, 0.96, 0.45, pulse * 0.65);
+            sprite_renderer_draw_selection_circle(renderer, &ctx, mx, my, 36, 0.3, 1.0, 0.55, 0.95);
+            sprite_renderer_draw_line(renderer, &ctx, mx - 18, my, mx + 18, my, 4.0, 0.25, 1.0, 0.5, 0.95);
+            sprite_renderer_draw_line(renderer, &ctx, mx, my - 18, mx, my + 18, 4.0, 0.25, 1.0, 0.5, 0.95);
         } else {
             sprite_renderer_draw_selection_circle(renderer, &ctx, mx, my, 72, 1.0, 0.22, 0.12, pulse);
             sprite_renderer_draw_selection_circle(renderer, &ctx, mx, my, 28, 1.0, 0.75, 0.15, 0.95);
@@ -3980,7 +4007,7 @@ fn renderHelpOverlay(renderer: *SpriteRenderer, ctx: *RenderContext, state: *con
         "R / DEL / R-CLK SITE   REPAIR/SELL/CANCEL",
         "",
         "POWERS & SYSTEM",
-        "V / B                  SPY SAT / STRIKE",
+        "V / U / B              SPY/REPAIR/STRIKE",
         "I / ? / P / ESC        INTEL/HELP/PAUSE",
         "+ / - / M / [ / ] / N  SPEED / AUDIO",
     };
@@ -5176,6 +5203,18 @@ fn renderEffects(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
         sprite_renderer_draw_line(renderer, ctx, sx, sy, sx + @cos(sweep_ang) * rev.radius, sy + @sin(sweep_ang) * rev.radius, 3.0, 0.25, 0.95, 1.0, 0.7);
     }
 
+    // Active Emergency Repair expanding green shockwave!
+    if (state.powers.repair_pulse.is_active) {
+        const rp = state.powers.repair_pulse;
+        const prog = 1.0 - (rp.timer / rp.max_timer);
+        const sx = state.worldToScreenX(rp.x);
+        const sy = state.worldToScreenY(rp.y);
+        const fade = 1.0 - prog;
+        sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, rp.radius * (0.25 + prog * 0.75), 0.16, 0.94, 0.44, 0.18 * fade);
+        sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, rp.radius * prog, 0.25, 1.0, 0.55, 0.95 * fade);
+        sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, rp.radius, 0.22, 0.92, 0.45, 0.5 * fade);
+    }
+
     // Active Faction Superweapon Strike visuals!
     if (state.powers.strike.is_active) {
         const st = state.powers.strike;
@@ -5705,8 +5744,26 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
             drawTextCentered(renderer, ctx, pwr_x + pwr_w * 0.5, pwr_y + 66, cd1_str, 1.25, 0.95, 0.75, 0.25, 1.0);
         }
 
-        // Button 2: [B] Faction Strike
-        const st_x = pwr_x + pwr_w + hud.pwr_gap;
+        // Button 2: [U] Emergency Repair
+        const rep_x = pwr_x + pwr_w + hud.pwr_gap;
+        const rep_rdy = state.powers.repairReady();
+        const rep_fill = 1.0 - (state.powers.repair_cooldown / state.powers.repair_max_cooldown);
+        sprite_renderer_draw_rect(renderer, ctx, rep_x, pwr_y, pwr_w, 88, if (rep_rdy) 0.2 else 0.2, if (rep_rdy) 0.92 else 0.28, if (rep_rdy) 0.45 else 0.22, 1.0);
+        sprite_renderer_draw_rect(renderer, ctx, rep_x + 2, pwr_y + 2, pwr_w - 4, 84, 0.08, 0.16, 0.12, 1.0);
+        sprite_renderer_draw_rect(renderer, ctx, rep_x + 2, pwr_y + 2 + 84 * (1.0 - rep_fill), pwr_w - 4, 84 * rep_fill, 0.12, 0.44, 0.22, 0.55);
+        drawText(renderer, ctx, rep_x + 6, pwr_y + 6, "U", 1.25, 0.35, 1.0, 0.55, 1.0);
+        drawTextCentered(renderer, ctx, rep_x + pwr_w * 0.5, pwr_y + 28, "FIELD", 1.15, 0.92, 1.0, 0.94, 1.0);
+        drawTextCentered(renderer, ctx, rep_x + pwr_w * 0.5, pwr_y + 44, "REPAIR", 1.1, 0.65, 0.96, 0.72, 1.0);
+        if (rep_rdy) {
+            drawTextCentered(renderer, ctx, rep_x + pwr_w * 0.5, pwr_y + 66, "READY", 1.2, 0.3, 1.0, 0.5, 1.0);
+        } else {
+            var cdr: [16]u8 = undefined;
+            const cdr_str = std.fmt.bufPrint(&cdr, "{d:.0}S", .{@ceil(state.powers.repair_cooldown)}) catch "";
+            drawTextCentered(renderer, ctx, rep_x + pwr_w * 0.5, pwr_y + 66, cdr_str, 1.25, 0.95, 0.75, 0.25, 1.0);
+        }
+
+        // Button 3: [B] Faction Strike
+        const st_x = rep_x + pwr_w + hud.pwr_gap;
         const st_rdy = state.powers.strikeReady();
         const st_fill = 1.0 - (state.powers.strike_cooldown / state.powers.strike_max_cooldown);
         sprite_renderer_draw_rect(renderer, ctx, st_x, pwr_y, pwr_w, 88, if (st_rdy) 1.0 else 0.3, if (st_rdy) 0.45 else 0.22, if (st_rdy) 0.15 else 0.22, 1.0);
@@ -5723,8 +5780,8 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
             .China => "BARRAGE",
             .GLA => "AMBUSH",
         };
-        drawTextCentered(renderer, ctx, st_x + pwr_w * 0.5, pwr_y + 28, st_l1, 1.15, 1.0, 0.94, 0.86, 1.0);
-        drawTextCentered(renderer, ctx, st_x + pwr_w * 0.5, pwr_y + 44, st_l2, 1.1, 0.98, 0.78, 0.45, 1.0);
+        drawTextCentered(renderer, ctx, st_x + pwr_w * 0.5, pwr_y + 28, st_l1, 1.1, 1.0, 0.94, 0.86, 1.0);
+        drawTextCentered(renderer, ctx, st_x + pwr_w * 0.5, pwr_y + 44, st_l2, 1.05, 0.98, 0.78, 0.45, 1.0);
         if (st_rdy) {
             drawTextCentered(renderer, ctx, st_x + pwr_w * 0.5, pwr_y + 66, "READY!", 1.2, 1.0, 0.85, 0.2, 1.0);
         } else {
@@ -5738,6 +5795,8 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
             var ptip: ?[]const u8 = null;
             if (state.current_mouse_x >= pwr_x and state.current_mouse_x <= pwr_x + pwr_w) {
                 ptip = "SPY SATELLITE [V]: REVEAL FOG IN TARGET ZONE FOR 15S";
+            } else if (state.current_mouse_x >= rep_x and state.current_mouse_x <= rep_x + pwr_w) {
+                ptip = "EMERGENCY REPAIR [U]: HEAL FRIENDLY UNITS (+65%) & BASES (+35%) IN ZONE";
             } else if (state.current_mouse_x >= st_x and state.current_mouse_x <= st_x + pwr_w) {
                 ptip = switch (state.game_state.player_faction) {
                     .USA => "PARTICLE CANNON [B]: SWEEPING ORBITAL LASER BEAM",
