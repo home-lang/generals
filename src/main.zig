@@ -401,6 +401,15 @@ const CraterDecal = struct {
     is_active: bool,
 };
 
+const RubbleDecal = struct {
+    x: f32,
+    y: f32,
+    size: f32,
+    age: f32,
+    max_age: f32,
+    is_active: bool,
+};
+
 const LaserBeam = struct {
     x1: f32,
     y1: f32,
@@ -457,6 +466,9 @@ const MainState = struct {
     craters: [64]CraterDecal,
     crater_head: usize,
     crater_count: usize,
+    rubble: [24]RubbleDecal,
+    rubble_head: usize,
+    rubble_count: usize,
     laser_beams: [24]LaserBeam,
     laser_beam_count: usize,
     minimap_ping: MinimapPing,
@@ -566,6 +578,9 @@ const MainState = struct {
             .craters = undefined,
             .crater_head = 0,
             .crater_count = 0,
+            .rubble = undefined,
+            .rubble_head = 0,
+            .rubble_count = 0,
             .laser_beams = undefined,
             .laser_beam_count = 0,
             .minimap_ping = .{ .x = 0, .y = 0, .timer = 0, .is_active = false },
@@ -657,6 +672,8 @@ const MainState = struct {
         self.floating_text_count = 0;
         self.crater_head = 0;
         self.crater_count = 0;
+        self.rubble_head = 0;
+        self.rubble_count = 0;
         self.laser_beam_count = 0;
         self.minimap_ping = .{ .x = 0, .y = 0, .timer = 0, .is_active = false };
         self.has_last_alert = false;
@@ -984,6 +1001,19 @@ const MainState = struct {
         };
         self.crater_head = (self.crater_head + 1) % self.craters.len;
         if (self.crater_count < self.craters.len) self.crater_count += 1;
+    }
+
+    pub fn addRubble(self: *MainState, x: f32, y: f32, size: f32) void {
+        self.rubble[self.rubble_head] = .{
+            .x = x,
+            .y = y,
+            .size = size,
+            .age = 0.0,
+            .max_age = 90.0,
+            .is_active = true,
+        };
+        self.rubble_head = (self.rubble_head + 1) % self.rubble.len;
+        if (self.rubble_count < self.rubble.len) self.rubble_count += 1;
     }
 
     pub fn addLaserBeam(self: *MainState, x1: f32, y1: f32, x2: f32, y2: f32) void {
@@ -2836,6 +2866,7 @@ fn processCombat(state: *MainState, dt: f32) void {
                 state.rebuildNavGrid();
                 state.addExplosion(ev.x, ev.y, ev.radius);
                 state.addCrater(ev.x, ev.y, ev.radius * 0.65);
+                state.addRubble(ev.x, ev.y, ev.radius * 0.9);
                 if (visible) {
                     state.spawnExplosionBurst(ev.x, ev.y, 26);
                     state.triggerShake(ev.x, ev.y, 6.0, 0.25);
@@ -2962,6 +2993,24 @@ fn updateParticlesAndPopups(state: *MainState, dt: f32) void {
         }
     }
 
+    // Emit wispy smoke trails behind flying rockets
+    if (state.frame_count % 2 == 0) {
+        for (state.combat_system.projectiles[0..state.combat_system.projectile_count]) |p| {
+            if (!p.is_active or p.kind != .Rocket) continue;
+            state.spawnParticle(
+                p.x,
+                p.y,
+                (state.nextRandFloat() - 0.5) * 8.0,
+                (state.nextRandFloat() - 0.5) * 8.0,
+                4.2,
+                0.78,
+                0.78,
+                0.8,
+                0.28,
+            );
+        }
+    }
+
     // Age laser intercept beams
     var lb_idx: usize = 0;
     while (lb_idx < state.laser_beam_count) {
@@ -2977,11 +3026,16 @@ fn updateParticlesAndPopups(state: *MainState, dt: f32) void {
         lb_idx += 1;
     }
 
-    // Age battlefield scorch craters
+    // Age battlefield scorch craters & razed building rubble
     for (state.craters[0..state.crater_count]) |*c| {
         if (!c.is_active) continue;
         c.age += dt;
         if (c.age >= c.max_age) c.is_active = false;
+    }
+    for (state.rubble[0..state.rubble_count]) |*rb| {
+        if (!rb.is_active) continue;
+        rb.age += dt;
+        if (rb.age >= rb.max_age) rb.is_active = false;
     }
 
     var p_idx: usize = 0;
@@ -3714,6 +3768,18 @@ fn renderCraters(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
         sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, c.radius, 0.12, 0.1, 0.08, 0.38 * fade);
         sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, c.radius * 0.52, 0.06, 0.05, 0.04, 0.48 * fade);
     }
+    for (state.rubble[0..state.rubble_count]) |rb| {
+        if (!rb.is_active) continue;
+        const sx = state.worldToScreenX(rb.x);
+        const sy = state.worldToScreenY(rb.y);
+        if (sx < -80 or sx > state.viewport_w + 80 or sy < -80 or sy > state.viewport_h + 80) continue;
+        const fade = @min(1.0, (1.0 - rb.age / rb.max_age) * 1.4);
+        const hs = rb.size * 0.5;
+        sprite_renderer_draw_rect(renderer, ctx, sx - hs, sy - hs * 0.85, rb.size, rb.size * 0.85, 0.16, 0.15, 0.14, 0.72 * fade);
+        sprite_renderer_draw_rect(renderer, ctx, sx - hs * 0.7, sy - hs * 0.5, hs * 0.55, hs * 0.45, 0.28, 0.27, 0.25, 0.8 * fade);
+        sprite_renderer_draw_rect(renderer, ctx, sx + hs * 0.1, sy + hs * 0.05, hs * 0.55, hs * 0.4, 0.25, 0.24, 0.22, 0.8 * fade);
+        sprite_renderer_draw_line(renderer, ctx, sx - hs * 0.6, sy + hs * 0.3, sx + hs * 0.5, sy - hs * 0.4, 2.2, 0.1, 0.1, 0.1, 0.75 * fade);
+    }
 }
 
 fn renderSupplyPiles(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
@@ -4157,30 +4223,32 @@ fn renderUnits(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const Mai
             // Turret body
             sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, half_size * 0.48, colors.r * 0.76, colors.g * 0.76, colors.b * 0.76, 1.0);
 
-            const barrel_len = half_size * 1.25;
+            const barrel_len = @max(6.0, half_size * 1.25 - unit.recoil * 5.5);
+            const kick_x = sx - cos_a * (unit.recoil * 2.5);
+            const kick_y = sy - sin_a * (unit.recoil * 2.5);
             if (unit.unit_type == .Overlord) {
                 // Twin heavy Overlord cannons + glowing Propaganda Speaker dome!
-                sprite_renderer_draw_line(renderer, ctx, sx + perp_x * 4.5, sy + perp_y * 4.5, sx + perp_x * 4.5 + cos_a * barrel_len, sy + perp_y * 4.5 + sin_a * barrel_len, 3.6, 0.18, 0.18, 0.22, 1.0);
-                sprite_renderer_draw_line(renderer, ctx, sx - perp_x * 4.5, sy - perp_y * 4.5, sx - perp_x * 4.5 + cos_a * barrel_len, sy - perp_y * 4.5 + sin_a * barrel_len, 3.6, 0.18, 0.18, 0.22, 1.0);
+                sprite_renderer_draw_line(renderer, ctx, kick_x + perp_x * 4.5, kick_y + perp_y * 4.5, kick_x + perp_x * 4.5 + cos_a * barrel_len, kick_y + perp_y * 4.5 + sin_a * barrel_len, 3.6, 0.18, 0.18, 0.22, 1.0);
+                sprite_renderer_draw_line(renderer, ctx, kick_x - perp_x * 4.5, kick_y - perp_y * 4.5, kick_x - perp_x * 4.5 + cos_a * barrel_len, kick_y - perp_y * 4.5 + sin_a * barrel_len, 3.6, 0.18, 0.18, 0.22, 1.0);
                 sprite_renderer_draw_filled_circle(renderer, ctx, sx - cos_a * 4, sy - sin_a * 4, 5.5, 0.96, 0.76, 0.18, 1.0);
                 sprite_renderer_draw_filled_circle(renderer, ctx, sx - cos_a * 4, sy - sin_a * 4, 2.8, 0.95, 0.2, 0.15, 1.0);
             } else if (unit.unit_type == .QuadCannon) {
                 // 4 parallel AA gun barrels!
                 const offs = [_]f32{ -5.0, -1.8, 1.8, 5.0 };
                 for (offs) |bo| {
-                    sprite_renderer_draw_line(renderer, ctx, sx + perp_x * bo, sy + perp_y * bo, sx + perp_x * bo + cos_a * (barrel_len * 0.95), sy + perp_y * bo + sin_a * (barrel_len * 0.95), 1.8, 0.2, 0.2, 0.24, 1.0);
+                    sprite_renderer_draw_line(renderer, ctx, kick_x + perp_x * bo, kick_y + perp_y * bo, kick_x + perp_x * bo + cos_a * (barrel_len * 0.95), kick_y + perp_y * bo + sin_a * (barrel_len * 0.95), 1.8, 0.2, 0.2, 0.24, 1.0);
                 }
             } else if (unit.unit_type == .Paladin) {
                 // Heavy cannon + glowing cyan Point-Defense Laser emitter dome!
-                sprite_renderer_draw_line(renderer, ctx, sx, sy, sx + cos_a * barrel_len, sy + sin_a * barrel_len, 4.6, 0.22, 0.24, 0.28, 1.0);
+                sprite_renderer_draw_line(renderer, ctx, kick_x, kick_y, kick_x + cos_a * barrel_len, kick_y + sin_a * barrel_len, 4.6, 0.22, 0.24, 0.28, 1.0);
                 sprite_renderer_draw_filled_circle(renderer, ctx, sx - cos_a * 3, sy - sin_a * 3, 4.2, 0.2, 0.88, 1.0, 0.95);
             } else if (unit.unit_type == .Scorpion) {
                 // Main gun + side-mounted crimson rocket pod!
-                sprite_renderer_draw_line(renderer, ctx, sx, sy, sx + cos_a * barrel_len, sy + sin_a * barrel_len, 3.5, 0.22, 0.22, 0.25, 1.0);
+                sprite_renderer_draw_line(renderer, ctx, kick_x, kick_y, kick_x + cos_a * barrel_len, kick_y + sin_a * barrel_len, 3.5, 0.22, 0.22, 0.25, 1.0);
                 sprite_renderer_draw_filled_circle(renderer, ctx, sx + perp_x * 6.5, sy + perp_y * 6.5, 3.6, 0.92, 0.38, 0.14, 1.0);
             } else {
                 // Crusader / Battlemaster / standard main battle tank cannon
-                sprite_renderer_draw_line(renderer, ctx, sx, sy, sx + cos_a * barrel_len, sy + sin_a * barrel_len, 3.8, 0.22, 0.22, 0.25, 1.0);
+                sprite_renderer_draw_line(renderer, ctx, kick_x, kick_y, kick_x + cos_a * barrel_len, kick_y + sin_a * barrel_len, 3.8, 0.22, 0.22, 0.25, 1.0);
             }
         }
 

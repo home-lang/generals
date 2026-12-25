@@ -26,6 +26,7 @@ pub const Unit = struct {
     attack_cooldown: f32,
     attack_timer: f32,
     pdl_timer: f32,
+    recoil: f32,
     target_unit: ?usize,
     target_building: ?usize,
     forced_target_unit: ?usize,
@@ -66,6 +67,7 @@ pub const Unit = struct {
             .attack_cooldown = stats.cooldown,
             .attack_timer = 0,
             .pdl_timer = 0,
+            .recoil = 0,
             .target_unit = null,
             .target_building = null,
             .forced_target_unit = null,
@@ -125,6 +127,9 @@ pub const Unit = struct {
         }
         if (self.pdl_timer > 0) {
             self.pdl_timer = @max(0.0, self.pdl_timer - dt);
+        }
+        if (self.recoil > 0) {
+            self.recoil = @max(0.0, self.recoil - dt * 5.5);
         }
 
         // Elite / Heroic passive self-repair
@@ -287,6 +292,7 @@ pub const Unit = struct {
     pub fn attack(self: *Unit, target_idx: usize) void {
         const cd_mult: f32 = if (self.veterancy >= 3) 0.78 else if (self.veterancy >= 1) 0.90 else 1.0;
         self.attack_timer = self.attack_cooldown * cd_mult;
+        self.recoil = 1.0;
         self.target_unit = target_idx;
         self.target_building = null;
     }
@@ -294,6 +300,7 @@ pub const Unit = struct {
     pub fn attackBuilding(self: *Unit, bld_idx: usize) void {
         const cd_mult: f32 = if (self.veterancy >= 3) 0.78 else if (self.veterancy >= 1) 0.90 else 1.0;
         self.attack_timer = self.attack_cooldown * cd_mult;
+        self.recoil = 1.0;
         self.target_building = bld_idx;
         self.target_unit = null;
     }
