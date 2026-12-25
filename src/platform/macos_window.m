@@ -56,6 +56,7 @@ typedef struct {
     bool key_n_pressed;
     bool key_k_pressed;
     bool key_i_pressed;
+    bool key_t_pressed;
     bool key_plus_pressed;
     bool key_minus_pressed;
     bool key_lbracket_pressed;
@@ -701,6 +702,7 @@ bool macos_window_poll_events(MacOSWindow *window) {
         window->key_n_pressed = false;
         window->key_k_pressed = false;
         window->key_i_pressed = false;
+        window->key_t_pressed = false;
         window->key_plus_pressed = false;
         window->key_minus_pressed = false;
         window->key_lbracket_pressed = false;
@@ -785,6 +787,7 @@ bool macos_window_poll_events(MacOSWindow *window) {
                     if (keyCode == 45) window->key_n_pressed = true;       // N
                     if (keyCode == 40) window->key_k_pressed = true;       // K (Hold Position)
                     if (keyCode == 34) window->key_i_pressed = true;       // I (Tactical Intel)
+                    if (keyCode == 17) window->key_t_pressed = true;       // T (Scatter!)
                     if (keyCode == 24 || keyCode == 69) window->key_plus_pressed = true;  // = / + / Numpad +
                     if (keyCode == 27 || keyCode == 78) window->key_minus_pressed = true; // - / Numpad -
                     if (keyCode == 33) window->key_lbracket_pressed = true;               // [ (Volume Down)

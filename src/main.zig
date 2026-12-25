@@ -62,6 +62,7 @@ const MacOSWindow = extern struct {
     key_n_pressed: bool,
     key_k_pressed: bool,
     key_i_pressed: bool,
+    key_t_pressed: bool,
     key_plus_pressed: bool,
     key_minus_pressed: bool,
     key_lbracket_pressed: bool,
@@ -1228,6 +1229,50 @@ const MainState = struct {
         }
     }
 
+    /// Classic RTS Scatter (T): radially disperse selected units to dodge artillery / superweapons!
+    pub fn scatterSelectedUnits(self: *MainState) void {
+        if (self.selected_unit_count == 0) return;
+        var sum_x: f32 = 0;
+        var sum_y: f32 = 0;
+        var alive_n: usize = 0;
+        for (self.selected_units[0..self.selected_unit_count]) |idx| {
+            if (self.game_state.unit_manager.getUnitConst(idx)) |u| {
+                if (u.is_alive) {
+                    sum_x += u.x;
+                    sum_y += u.y;
+                    alive_n += 1;
+                }
+            }
+        }
+        if (alive_n == 0) return;
+        const cx = sum_x / @as(f32, @floatFromInt(alive_n));
+        const cy = sum_y / @as(f32, @floatFromInt(alive_n));
+
+        var i: usize = 0;
+        for (self.selected_units[0..self.selected_unit_count]) |idx| {
+            if (self.game_state.unit_manager.getUnit(idx)) |unit| {
+                if (!unit.is_alive) continue;
+                var dx = unit.x - cx;
+                var dy = unit.y - cy;
+                const d = @sqrt(dx * dx + dy * dy);
+                if (d < 6.0) {
+                    const ang = @as(f32, @floatFromInt(i)) * (std.math.pi * 2.0 / @as(f32, @floatFromInt(@max(1, alive_n))));
+                    dx = @cos(ang);
+                    dy = @sin(ang);
+                } else {
+                    dx /= d;
+                    dy /= d;
+                }
+                const dest_x = std.math.clamp(unit.x + dx * 115.0, 28.0, game.WORLD_WIDTH - 28.0);
+                const dest_y = std.math.clamp(unit.y + dy * 115.0, 28.0, game.WORLD_HEIGHT - 28.0);
+                unit.moveToPath(&self.nav_grid, dest_x, dest_y, false);
+                i += 1;
+            }
+        }
+        self.addOrderMarker(cx, cy, false);
+        playAudioCue(.UnitMove, self.game_state.player_faction);
+    }
+
     // Assign selected units to a group
     pub fn assignGroup(self: *MainState, group_num: usize) void {
         if (group_num >= 10) return;
@@ -1682,10 +1727,15 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
         state.show_intel_overlay = !state.show_intel_overlay;
     }
 
-    // Attack-move mode (G), Stop (X), Hold Position (K), and Cancel (Escape)
+    // Attack-move mode (G), Stop (X), Hold Position (K), Scatter (T), and Cancel (Escape)
     if (window.key_x_pressed and state.selected_unit_count > 0) {
         state.stopSelectedUnits();
         state.attack_move_mode = false;
+    }
+    if (window.key_t_pressed and state.selected_unit_count > 0) {
+        state.scatterSelectedUnits();
+        state.attack_move_mode = false;
+        state.notifyEva("SCATTERING SQUAD!", false);
     }
     if (window.key_k_pressed and state.selected_unit_count > 0) {
         var any_held = false;
@@ -2131,12 +2181,33 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                     }
                 }
             }
-        } else if (state.game_state.selected_building_index) |bld_idx| {
-            // Set rally point for selected production building!
-            if (state.game_state.building_manager.getBuilding(bld_idx)) |bld| {
-                if (bld.is_alive and (bld.building_type == .Barracks or bld.building_type == .WarFactory or bld.building_type == .CommandCenter)) {
-                    bld.setRallyPoint(world_x, world_y);
-                    state.addOrderMarker(world_x, world_y, false);
+        } else {
+            // Right-clicking an active friendly construction site with no units selected cancels it (75% refund!)
+            var cancelled_site = false;
+            for (state.construction_manager.sites[0..state.construction_manager.count], 0..) |site, s_idx| {
+                if (!site.is_active or site.faction != state.game_state.player_faction) continue;
+                if (world_x >= site.x - 8 and world_x <= site.x + site.getWidth() + 8 and
+                    world_y >= site.y - 8 and world_y <= site.y + site.getHeight() + 8)
+                {
+                    const refund: i32 = @divTrunc(game.types.getBuildingStats(site.building_type).cost * 3, 4);
+                    state.game_state.player_money += refund;
+                    state.addExplosion(site.centerX(), site.centerY(), 22.0);
+                    state.addFloatingText(site.centerX(), site.centerY() - 14, "CANCELLED +75%", 1.0, 0.85, 0.25);
+                    state.construction_manager.removeSite(s_idx);
+                    state.notifyEva("CONSTRUCTION CANCELLED - 75% REFUNDED", false);
+                    cancelled_site = true;
+                    break;
+                }
+            }
+            if (!cancelled_site) {
+                if (state.game_state.selected_building_index) |bld_idx| {
+                    // Set rally point for selected production building!
+                    if (state.game_state.building_manager.getBuilding(bld_idx)) |bld| {
+                        if (bld.is_alive and (bld.building_type == .Barracks or bld.building_type == .WarFactory or bld.building_type == .CommandCenter)) {
+                            bld.setRallyPoint(world_x, world_y);
+                            state.addOrderMarker(world_x, world_y, false);
+                        }
+                    }
                 }
             }
         }
@@ -4646,12 +4717,22 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
         std.fmt.bufPrint(&pbuf, "LOW PWR:{d}!", .{pwr.net}) catch "LOW PWR!";
     drawText(renderer, ctx, 215, 13, pwr_str, 1.8, if (low_power) 1.0 else 0.2, if (low_power) 0.25 else 0.92, if (low_power) 0.2 else 0.95, 1.0);
 
-    // Clickable ARMY & DOZERS pills
+    // Clickable ARMY & DOZERS pills (pulsing border on DOZER pill if any worker is idle!)
     var combat_cnt: usize = 0;
     var worker_cnt: usize = 0;
-    for (state.game_state.unit_manager.units[0..state.game_state.unit_manager.count]) |u| {
+    var has_idle_worker = false;
+    for (state.game_state.unit_manager.units[0..state.game_state.unit_manager.count], 0..) |u, u_i| {
         if (!u.is_alive or u.faction != state.game_state.player_faction) continue;
-        if (u.unit_type == .Worker) worker_cnt += 1 else combat_cnt += 1;
+        if (u.unit_type == .Worker) {
+            worker_cnt += 1;
+            if (state.worker_manager.unit_to_worker[u_i]) |w_i| {
+                if (state.worker_manager.worker_data[w_i].state == .Idle and u.isIdle()) {
+                    has_idle_worker = true;
+                }
+            }
+        } else {
+            combat_cnt += 1;
+        }
     }
     var ubuf: [32]u8 = undefined;
     sprite_renderer_draw_rect(renderer, ctx, 426, 7, 100, 26, 0.16, 0.24, 0.34, 0.95);
@@ -4659,8 +4740,12 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
     drawTextCentered(renderer, ctx, 476, 14, units_str, 1.4, 0.78, 0.92, 1.0, 1.0);
 
     var dbuf: [32]u8 = undefined;
+    if (has_idle_worker) {
+        const dpulse: f32 = 0.55 + 0.45 * @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.22);
+        sprite_renderer_draw_rect(renderer, ctx, 532, 5, 108, 30, 1.0, 0.82, 0.18, dpulse);
+    }
     sprite_renderer_draw_rect(renderer, ctx, 534, 7, 104, 26, 0.26, 0.22, 0.12, 0.95);
-    const dzr_str = std.fmt.bufPrint(&dbuf, "DOZER:{d}", .{worker_cnt}) catch "DOZER";
+    const dzr_str = std.fmt.bufPrint(&dbuf, "DOZER:{d}{s}", .{ worker_cnt, if (has_idle_worker) "!" else "" }) catch "DOZER";
     drawTextCentered(renderer, ctx, 586, 14, dzr_str, 1.4, 0.98, 0.84, 0.25, 1.0);
 
     // Generals Rank & Experience progress badge (hidden only on very narrow windows)

@@ -50,6 +50,7 @@ const MacOSWindow = extern struct {
     key_n_pressed: bool,
     key_k_pressed: bool,
     key_i_pressed: bool,
+    key_t_pressed: bool,
     key_plus_pressed: bool,
     key_minus_pressed: bool,
     key_lbracket_pressed: bool,
