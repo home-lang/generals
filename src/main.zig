@@ -122,6 +122,9 @@ const AudioCue = enum {
     UnitLost,
     BuildingLost,
     UnitSelect,
+    UnitMove,
+    UnitAttack,
+    BuildStart,
     UnitPromoted,
     BaseUnderAttack,
     LowPower,
@@ -129,6 +132,8 @@ const AudioCue = enum {
     SuperweaponImpact,
     RadarPing,
 };
+
+var g_voice_cycle: u32 = 0;
 
 fn playFactionMusic(faction: game.Faction, track_idx: u8) void {
     const usa_tracks = [_][*:0]const u8{
@@ -183,7 +188,22 @@ fn playAudioCue(cue: AudioCue, faction: game.Faction) void {
             .China => macos_audio_play_wav("ecbuilo.wav", 0.65, 6, 3.0),
             .GLA => macos_audio_play_wav("eubuilo.wav", 0.65, 6, 3.0),
         },
-        .UnitSelect => macos_audio_play_wav("vconsela.wav", 0.35, 7, 0.45),
+        .UnitSelect => {
+            const lines = [_][*:0]const u8{ "vconsea.wav", "vconseb.wav", "vconsec.wav", "vconsed.wav", "vconsef.wav", "vconseg.wav" };
+            g_voice_cycle +%= 1;
+            macos_audio_play_wav(lines[g_voice_cycle % lines.len], 0.38, 7, 0.45);
+        },
+        .UnitMove => {
+            const lines = [_][*:0]const u8{ "vconmoa.wav", "vconmob.wav", "vconmoc.wav", "vconmod.wav", "vconmoe.wav", "vconmof.wav", "vconmog.wav" };
+            g_voice_cycle +%= 1;
+            macos_audio_play_wav(lines[g_voice_cycle % lines.len], 0.36, 15, 0.55);
+        },
+        .UnitAttack => macos_audio_play_wav("iangattb.wav", 0.42, 15, 0.55),
+        .BuildStart => {
+            const lines = [_][*:0]const u8{ "vconstaa.wav", "vconstab.wav" };
+            g_voice_cycle +%= 1;
+            macos_audio_play_wav(lines[g_voice_cycle % lines.len], 0.45, 7, 0.5);
+        },
         .UnitPromoted => switch (faction) {
             .USA => macos_audio_play_wav("euunitp.wav", 0.65, 8, 2.0),
             .China => macos_audio_play_wav("ecunitp.wav", 0.65, 8, 2.0),
@@ -358,8 +378,9 @@ const MainState = struct {
     // Combat system (projectiles, building combat, turrets, counters)
     combat_system: game.CombatSystem,
 
-    // Attack-move targeting mode (toggled by G key)
+    // Attack-move targeting mode & Tactical Intel overlay
     attack_move_mode: bool,
+    show_intel_overlay: bool,
 
     // Main menu & match stats
     in_main_menu: bool,
@@ -446,6 +467,7 @@ const MainState = struct {
             .rng_seed = 0x1337C0DE,
             .combat_system = game.CombatSystem.init(),
             .attack_move_mode = false,
+            .show_intel_overlay = false,
             .in_main_menu = true,
             .menu_faction = .USA,
             .menu_difficulty = .Normal,
@@ -513,6 +535,7 @@ const MainState = struct {
         self.minimap_ping = .{ .x = 0, .y = 0, .timer = 0, .is_active = false };
         self.combat_system = game.CombatSystem.init();
         self.attack_move_mode = false;
+        self.show_intel_overlay = false;
 
         // Reset selection & groups
         self.selection_start_x = 0;
@@ -813,6 +836,7 @@ const MainState = struct {
             }
         }
         self.addOrderMarker(target_x, target_y, attack_move);
+        playAudioCue(if (attack_move) .UnitAttack else .UnitMove, self.game_state.player_faction);
     }
 
     pub fn focusFireUnit(self: *MainState, enemy_idx: usize) void {
@@ -826,6 +850,7 @@ const MainState = struct {
         if (self.game_state.unit_manager.getUnitConst(enemy_idx)) |enemy| {
             self.addOrderMarker(enemy.x, enemy.y, true);
         }
+        playAudioCue(.UnitAttack, self.game_state.player_faction);
     }
 
     pub fn focusFireBuilding(self: *MainState, bld_idx: usize) void {
@@ -839,6 +864,7 @@ const MainState = struct {
         if (self.game_state.building_manager.getBuildingConst(bld_idx)) |bld| {
             self.addOrderMarker(bld.centerX(), bld.centerY(), true);
         }
+        playAudioCue(.UnitAttack, self.game_state.player_faction);
     }
 
     pub fn stopSelectedUnits(self: *MainState) void {
@@ -1223,6 +1249,7 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                     state.dispatchWorkerToSite(site.centerX(), site.centerY());
                 }
                 state.notifyEva("CONSTRUCTION STARTED - DOZER DISPATCHED", false);
+                playAudioCue(.BuildStart, state.game_state.player_faction);
             } else {
                 state.notifyEva("CANNOT BUILD HERE", true);
             }
@@ -1236,6 +1263,11 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
             std.debug.print("[BUILD] Placement cancelled\n", .{});
         }
         return; // Don't process other input while placing
+    }
+
+    // Toggle Tactical Intel scoreboard overlay (I key)
+    if (window.key_i_pressed) {
+        state.show_intel_overlay = !state.show_intel_overlay;
     }
 
     // Attack-move mode (G), Stop (X), Hold Position (K), and Cancel (Escape)
@@ -1259,7 +1291,9 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
         state.attack_move_mode = !state.attack_move_mode;
     }
     if (window.key_escape_pressed) {
-        if (state.attack_move_mode) {
+        if (state.show_intel_overlay) {
+            state.show_intel_overlay = false;
+        } else if (state.attack_move_mode) {
             state.attack_move_mode = false;
         } else if (state.selected_unit_count > 0 or state.game_state.selected_building_index != null) {
             state.clearMultiSelection();
@@ -1344,8 +1378,12 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
         }
     }
 
-    // Clickable top bar controls (Pause & Audio Mute pills)
+    // Clickable top bar controls (Intel, Pause & Audio Mute pills)
     if (left_clicked and mouse_y <= 40) {
+        if (mouse_x >= state.viewport_w - 406 and mouse_x <= state.viewport_w - 318) {
+            state.show_intel_overlay = !state.show_intel_overlay;
+            return;
+        }
         if (mouse_x >= state.viewport_w - 310 and mouse_x <= state.viewport_w - 220) {
             macos_window_set_paused(!macos_window_is_paused());
             return;
@@ -2474,6 +2512,11 @@ fn renderGame(renderer: *SpriteRenderer, state: *const MainState) void {
     // UI
     renderUI(renderer, &ctx, state);
 
+    // Tactical Intel scoreboard overlay (I key)
+    if (state.show_intel_overlay and !state.victory_checker.isGameOver()) {
+        renderIntelOverlay(renderer, &ctx, state);
+    }
+
     // Pause overlay
     if (macos_window_is_paused() and !state.victory_checker.isGameOver()) {
         renderPauseOverlay(renderer, &ctx, state);
@@ -2596,6 +2639,80 @@ fn renderMainMenu(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const 
     // Controls quick hint footer
     drawTextCentered(renderer, ctx, cx, vh - 46, "WASD/ARROWS/TRACKPAD: PAN | L-CLICK/DRAG: SELECT | R-CLICK: MOVE/ATTACK", 1.3, 0.62, 0.68, 0.75, 0.9);
     drawTextCentered(renderer, ctx, cx, vh - 28, "G: ATTACK-MOVE | X: STOP | Q/E/Z/C: BUILD | R: REPAIR | DEL: SELL | P: PAUSE | M: MUTE", 1.3, 0.52, 0.58, 0.65, 0.9);
+}
+
+fn renderIntelOverlay(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
+    const cx = state.viewport_w * 0.5;
+    const cy = state.viewport_h * 0.5;
+    const w: f32 = 540;
+    const h: f32 = 286;
+    const x = cx - w * 0.5;
+    const y = cy - h * 0.5;
+
+    sprite_renderer_draw_rect(renderer, ctx, x - 3, y - 3, w + 6, h + 6, 0.28, 0.78, 0.95, 0.92);
+    sprite_renderer_draw_rect(renderer, ctx, x, y, w, h, 0.07, 0.09, 0.13, 0.95);
+    drawTextCentered(renderer, ctx, cx, y + 16, "TACTICAL INTEL & SCOREBOARD", 2.1, 0.4, 0.92, 1.0, 1.0);
+
+    var mbuf: [72]u8 = undefined;
+    const mstr = std.fmt.bufPrint(&mbuf, "MAP: {s}  |  AI: {s}", .{ state.current_map.label(), state.difficulty.label() }) catch "";
+    drawTextCentered(renderer, ctx, cx, y + 42, mstr, 1.35, 0.78, 0.84, 0.9, 1.0);
+
+    // Table header
+    sprite_renderer_draw_rect(renderer, ctx, x + 20, y + 66, w - 40, 22, 0.14, 0.18, 0.25, 0.95);
+    drawText(renderer, ctx, x + 30, y + 72, "FACTION", 1.3, 0.75, 0.82, 0.9, 1.0);
+    drawText(renderer, ctx, x + 150, y + 72, "STATUS", 1.3, 0.75, 0.82, 0.9, 1.0);
+    drawText(renderer, ctx, x + 280, y + 72, "UNITS", 1.3, 0.75, 0.82, 0.9, 1.0);
+    drawText(renderer, ctx, x + 365, y + 72, "BLDGS", 1.3, 0.75, 0.82, 0.9, 1.0);
+    drawText(renderer, ctx, x + 448, y + 72, "PWR", 1.3, 0.75, 0.82, 0.9, 1.0);
+
+    const all_factions = [_]game.Faction{ .USA, .China, .GLA };
+    for (all_factions, 0..) |fac, i| {
+        const ry = y + 96 + @as(f32, @floatFromInt(i)) * 34.0;
+        const fcol = getFactionColors(fac);
+        const is_player = fac == state.game_state.player_faction;
+
+        var u_cnt: usize = 0;
+        for (state.game_state.unit_manager.units[0..state.game_state.unit_manager.count]) |u| {
+            if (u.is_alive and u.faction == fac) u_cnt += 1;
+        }
+        var b_cnt: usize = 0;
+        var has_cc = false;
+        for (state.game_state.building_manager.buildings[0..state.game_state.building_manager.count]) |b| {
+            if (b.is_alive and b.faction == fac) {
+                b_cnt += 1;
+                if (b.building_type == .CommandCenter) has_cc = true;
+            }
+        }
+        const pwr = state.game_state.building_manager.calculatePower(fac);
+
+        sprite_renderer_draw_rect(renderer, ctx, x + 20, ry - 4, w - 40, 28, if (is_player) 0.14 else 0.1, if (is_player) 0.2 else 0.12, if (is_player) 0.28 else 0.16, 0.92);
+        sprite_renderer_draw_rect(renderer, ctx, x + 22, ry, 10, 20, fcol.r, fcol.g, fcol.b, 1.0);
+        var fbuf: [24]u8 = undefined;
+        const flbl = std.fmt.bufPrint(&fbuf, "{s}{s}", .{ fac.name(), if (is_player) " (YOU)" else "" }) catch fac.name();
+        drawText(renderer, ctx, x + 38, ry + 5, flbl, 1.35, 0.96, 0.96, 0.98, 1.0);
+        drawText(renderer, ctx, x + 150, ry + 5, if (has_cc) "ACTIVE" else "DEFEATED", 1.3, if (has_cc) 0.25 else 0.9, if (has_cc) 0.95 else 0.25, if (has_cc) 0.4 else 0.25, 1.0);
+
+        var c1: [16]u8 = undefined;
+        var c2: [16]u8 = undefined;
+        var c3: [16]u8 = undefined;
+        drawText(renderer, ctx, x + 292, ry + 5, std.fmt.bufPrint(&c1, "{d}", .{u_cnt}) catch "0", 1.35, 0.92, 0.94, 0.98, 1.0);
+        drawText(renderer, ctx, x + 378, ry + 5, std.fmt.bufPrint(&c2, "{d}", .{b_cnt}) catch "0", 1.35, 0.92, 0.94, 0.98, 1.0);
+        const p_str = if (fac == .GLA) "N/A" else std.fmt.bufPrint(&c3, "{d}", .{pwr.net}) catch "0";
+        drawText(renderer, ctx, x + 452, ry + 5, p_str, 1.35, if (fac != .GLA and pwr.net < 0) 1.0 else 0.3, if (fac != .GLA and pwr.net < 0) 0.25 else 0.9, 0.92, 1.0);
+    }
+
+    // Player combat & tech summary
+    var sbuf: [72]u8 = undefined;
+    const sstr = std.fmt.bufPrint(&sbuf, "TRAINED: {d}  |  KILLS: {d}  |  RAZED: {d}", .{ state.units_trained, state.enemies_destroyed, state.buildings_destroyed }) catch "";
+    drawTextCentered(renderer, ctx, cx, y + 210, sstr, 1.4, 0.96, 0.84, 0.28, 1.0);
+
+    var ubuf: [72]u8 = undefined;
+    const ustr = std.fmt.bufPrint(&ubuf, "ARMOR +25%: {s}  |  WEAPONS +25%: {s}", .{
+        if (state.game_state.armor_upgraded) "YES" else "NO",
+        if (state.game_state.weapon_upgraded) "YES" else "NO",
+    }) catch "";
+    drawTextCentered(renderer, ctx, cx, y + 234, ustr, 1.35, 0.68, 0.86, 0.96, 1.0);
+    drawTextCentered(renderer, ctx, cx, y + 260, "PRESS [I] OR [ESC] TO CLOSE", 1.2, 0.6, 0.65, 0.72, 0.95);
 }
 
 fn renderPauseOverlay(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
@@ -3421,7 +3538,10 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
     const units_str = std.fmt.bufPrint(&ubuf, "ARMY:{d}", .{my_units}) catch "ARMY";
     drawText(renderer, ctx, 440, 13, units_str, 1.8, 0.78, 0.88, 0.98, 1.0);
 
-    // Right side status: clickable PAUSE pill, SFX pill, Speed & Match Timer
+    // Right side status: clickable INTEL, PAUSE & SFX pills, Speed & Match Timer
+    sprite_renderer_draw_rect(renderer, ctx, vw - 406, 7, 88, 26, if (state.show_intel_overlay) 0.2 else 0.16, if (state.show_intel_overlay) 0.55 else 0.22, if (state.show_intel_overlay) 0.72 else 0.3, 0.95);
+    drawTextCentered(renderer, ctx, vw - 362, 14, "[I] INTEL", 1.35, 0.95, 0.96, 0.98, 1.0);
+
     const muted = macos_audio_is_muted();
     const paused_now = macos_window_is_paused();
     sprite_renderer_draw_rect(renderer, ctx, vw - 310, 7, 90, 26, if (paused_now) 0.85 else 0.18, if (paused_now) 0.55 else 0.22, 0.28, 0.95);
