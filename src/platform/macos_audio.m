@@ -11,6 +11,9 @@
 
 static NSMutableArray<AVAudioPlayer *> *g_voices = nil;
 static NSMutableDictionary<NSString *, NSData *> *g_soundCache = nil;
+static AVAudioPlayer *g_musicPlayer = nil;
+static NSString *g_currentMusic = nil;
+static float g_musicVolume = 0.25f;
 static NSTimeInterval g_lastPlayed[MAX_COOLDOWN_SLOTS] = {0};
 static BOOL g_audioMuted = NO;
 static BOOL g_audioInitialized = NO;
@@ -52,13 +55,76 @@ void macos_audio_init(void) {
 
 void macos_audio_set_muted(bool muted) {
     g_audioMuted = muted ? YES : NO;
-    if (g_audioMuted && g_voices) {
-        @autoreleasepool {
-            for (AVAudioPlayer *player in g_voices) {
-                [player stop];
+    @autoreleasepool {
+        if (g_audioMuted) {
+            if (g_voices) {
+                for (AVAudioPlayer *player in g_voices) {
+                    [player stop];
+                }
+                [g_voices removeAllObjects];
             }
-            [g_voices removeAllObjects];
+            if (g_musicPlayer && g_musicPlayer.isPlaying) {
+                [g_musicPlayer pause];
+            }
+        } else {
+            if (g_musicPlayer && !g_musicPlayer.isPlaying) {
+                g_musicPlayer.volume = g_musicVolume;
+                [g_musicPlayer play];
+            }
         }
+    }
+}
+
+void macos_audio_play_music(const char *rel_path, float volume, bool loop) {
+    if (!rel_path) return;
+    @autoreleasepool {
+        ensureAudioInit();
+        if (!g_audioBaseDir) return;
+
+        NSString *rel = [NSString stringWithUTF8String:rel_path];
+        if (g_currentMusic && [g_currentMusic isEqualToString:rel] && g_musicPlayer) {
+            g_musicVolume = fmaxf(0.0f, fminf(1.0f, volume));
+            g_musicPlayer.volume = g_musicVolume;
+            if (!g_audioMuted && !g_musicPlayer.isPlaying) {
+                [g_musicPlayer play];
+            }
+            return;
+        }
+
+        NSString *fullPath = [g_audioBaseDir stringByAppendingPathComponent:rel];
+        if (![[NSFileManager defaultManager] fileExistsAtPath:fullPath]) {
+            return;
+        }
+
+        if (g_musicPlayer) {
+            [g_musicPlayer stop];
+            g_musicPlayer = nil;
+        }
+
+        NSURL *url = [NSURL fileURLWithPath:fullPath];
+        NSError *error = nil;
+        AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithContentsOfURL:url error:&error];
+        if (!player || error) return;
+
+        g_musicVolume = fmaxf(0.0f, fminf(1.0f, volume));
+        player.volume = g_musicVolume;
+        player.numberOfLoops = loop ? -1 : 0;
+        [player prepareToPlay];
+        g_musicPlayer = player;
+        g_currentMusic = rel;
+        if (!g_audioMuted) {
+            [g_musicPlayer play];
+        }
+    }
+}
+
+void macos_audio_stop_music(void) {
+    @autoreleasepool {
+        if (g_musicPlayer) {
+            [g_musicPlayer stop];
+            g_musicPlayer = nil;
+        }
+        g_currentMusic = nil;
     }
 }
 
@@ -119,6 +185,11 @@ void macos_audio_play_wav(const char *filename, float volume, uint32_t cooldown_
 
 void macos_audio_shutdown(void) {
     @autoreleasepool {
+        if (g_musicPlayer) {
+            [g_musicPlayer stop];
+            g_musicPlayer = nil;
+        }
+        g_currentMusic = nil;
         if (g_voices) {
             for (AVAudioPlayer *player in g_voices) {
                 [player stop];

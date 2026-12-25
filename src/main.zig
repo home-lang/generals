@@ -104,6 +104,8 @@ extern fn macos_audio_init() void;
 extern fn macos_audio_set_muted(muted: bool) void;
 extern fn macos_audio_is_muted() bool;
 extern fn macos_audio_play_wav(filename: [*:0]const u8, volume: f32, cooldown_slot: u32, min_interval_sec: f32) void;
+extern fn macos_audio_play_music(rel_path: [*:0]const u8, volume: f32, loop: bool) void;
+extern fn macos_audio_stop_music() void;
 extern fn macos_audio_shutdown() void;
 
 const AudioCue = enum {
@@ -117,7 +119,39 @@ const AudioCue = enum {
     UnitSelect,
     UnitPromoted,
     BaseUnderAttack,
+    LowPower,
+    AirRaid,
+    SuperweaponImpact,
+    RadarPing,
 };
+
+fn playFactionMusic(faction: game.Faction, track_idx: u8) void {
+    const usa_tracks = [_][*:0]const u8{
+        "music/USA_01.mp3", "music/USA_02.mp3", "music/USA_03.mp3", "music/USA_04.mp3", "music/USA_05.mp3",
+    };
+    const chi_tracks = [_][*:0]const u8{
+        "music/CHI_01.mp3", "music/CHI_02.mp3", "music/CHI_03.mp3", "music/CHI_04.mp3", "music/CHI_05.mp3",
+    };
+    const gla_tracks = [_][*:0]const u8{
+        "music/GLA_01.mp3", "music/GLA_02.mp3", "music/GLA_03.mp3", "music/GLA_04.mp3", "music/GLA_05.mp3",
+    };
+    const idx = track_idx % 5;
+    const track = switch (faction) {
+        .USA => usa_tracks[idx],
+        .China => chi_tracks[idx],
+        .GLA => gla_tracks[idx],
+    };
+    macos_audio_play_music(track, 0.22, true);
+}
+
+fn playEndMusic(faction: game.Faction, victory: bool) void {
+    const track: [*:0]const u8 = switch (faction) {
+        .USA => if (victory) "music/End_USA.mp3" else "music/End_USAf.mp3",
+        .China => if (victory) "music/End_Chi.mp3" else "music/End_Chif.mp3",
+        .GLA => if (victory) "music/End_GLA.mp3" else "music/End_GLAf.mp3",
+    };
+    macos_audio_play_music(track, 0.3, false);
+}
 
 fn playAudioCue(cue: AudioCue, faction: game.Faction) void {
     switch (cue) {
@@ -151,6 +185,17 @@ fn playAudioCue(cue: AudioCue, faction: game.Faction) void {
             .GLA => macos_audio_play_wav("egunitp.wav", 0.65, 8, 2.0),
         },
         .BaseUnderAttack => macos_audio_play_wav("ecbasun.wav", 0.65, 9, 5.0),
+        .LowPower => {
+            macos_audio_play_wav("gpowerdn.wav", 0.55, 10, 4.0);
+            switch (faction) {
+                .USA => macos_audio_play_wav("eupower.wav", 0.65, 11, 5.0),
+                .China => macos_audio_play_wav("ecpower.wav", 0.65, 11, 5.0),
+                .GLA => macos_audio_play_wav("egpower.wav", 0.65, 11, 5.0),
+            }
+        },
+        .AirRaid => macos_audio_play_wav("gairraid.wav", 0.65, 12, 2.0),
+        .SuperweaponImpact => macos_audio_play_wav("gexparta.wav", 0.75, 13, 0.4),
+        .RadarPing => macos_audio_play_wav("uradarpi.wav", 0.55, 14, 1.0),
     }
 }
 
@@ -281,10 +326,13 @@ const MainState = struct {
     enemies_destroyed: u32,
     buildings_destroyed: u32,
 
-    // EVA notification ticker
+    // EVA notification ticker & audio state
     eva_message: []const u8,
     eva_timer: f32,
     eva_is_alert: bool,
+    was_low_power: bool,
+    played_end_music: bool,
+    music_track: u8,
 
     // Selection box (drag selection)
     selection_start_x: f32,
@@ -352,6 +400,9 @@ const MainState = struct {
             .eva_message = "",
             .eva_timer = 0,
             .eva_is_alert = false,
+            .was_low_power = false,
+            .played_end_music = false,
+            .music_track = 0,
             .selection_start_x = 0,
             .selection_start_y = 0,
             .is_selecting = false,
@@ -451,8 +502,12 @@ const MainState = struct {
         self.eva_message = "SKIRMISH STARTED - DESTROY ENEMY COMMAND CENTERS";
         self.eva_timer = 4.5;
         self.eva_is_alert = false;
+        self.was_low_power = false;
+        self.played_end_music = false;
         self.frame_count = 0;
         macos_window_set_paused(false);
+        playFactionMusic(faction, self.music_track);
+        self.music_track +%= 1;
 
         self.centerOnCommandCenter();
     }
@@ -799,6 +854,7 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
             // Main Menu button
             if (mouse_x >= cx + 15 and mouse_x <= cx + 190 and mouse_y >= btn_y and mouse_y <= btn_y + 44) {
                 state.in_main_menu = true;
+                macos_audio_play_music("music/CCG_MTitleMetalRemix_BB.mp3", 0.25, true);
                 return;
             }
         }
@@ -822,6 +878,7 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                 } else if (mouse_y >= cy + 84 and mouse_y <= cy + 124) {
                     macos_window_set_paused(false);
                     state.in_main_menu = true;
+                    macos_audio_play_music("music/CCG_MTitleMetalRemix_BB.mp3", 0.25, true);
                 }
             }
         }
@@ -1314,8 +1371,20 @@ fn updateGame(state: *MainState, dt: f32) void {
     // Update construction
     updateConstruction(state, dt);
 
-    // Update victory conditions
+    // Update victory conditions & end music
     state.victory_checker.update(dt, &state.game_state.building_manager, &state.game_state.unit_manager, state.game_state.player_faction);
+    if (state.victory_checker.isGameOver() and !state.played_end_music) {
+        state.played_end_music = true;
+        playEndMusic(state.game_state.player_faction, state.victory_checker.isVictory());
+    }
+
+    // Low-power transition alert
+    const is_low_pwr = state.game_state.player_faction != .GLA and state.game_state.player_power < 0;
+    if (is_low_pwr and !state.was_low_power) {
+        state.notifyEva("LOW POWER! BUILD POWER PLANT", true);
+        playAudioCue(.LowPower, state.game_state.player_faction);
+    }
+    state.was_low_power = is_low_pwr;
 
     // Update visual effects & timers
     updateExplosions(state, dt);
@@ -2882,12 +2951,13 @@ pub fn main() !void {
     }
     print("Renderer created successfully\n", .{});
 
-    // Initialize audio engine
+    // Initialize audio engine & main menu theme
     macos_audio_init();
     defer macos_audio_shutdown();
 
     // Initialize game state
     var state = MainState.init();
+    macos_audio_play_music("music/CCG_MTitleMetalRemix_BB.mp3", 0.25, true);
     print("Game state initialized (modular)\n", .{});
 
     print("\nStarting game loop...\n", .{});
@@ -2921,6 +2991,7 @@ pub fn main() !void {
         if (macos_window_should_new_game()) {
             macos_window_set_paused(false);
             state.in_main_menu = true;
+            macos_audio_play_music("music/CCG_MTitleMetalRemix_BB.mp3", 0.25, true);
         }
         if (macos_window_should_restart()) {
             state.in_main_menu = false;
