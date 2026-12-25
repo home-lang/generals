@@ -28,6 +28,8 @@ pub const Unit = struct {
     pdl_timer: f32,
     recoil: f32,
     hit_flash: f32,
+    combat_idle_timer: f32,
+    has_horde_bonus: bool,
     target_unit: ?usize,
     target_building: ?usize,
     forced_target_unit: ?usize,
@@ -70,6 +72,8 @@ pub const Unit = struct {
             .pdl_timer = 0,
             .recoil = 0,
             .hit_flash = 0,
+            .combat_idle_timer = 4.0,
+            .has_horde_bonus = false,
             .target_unit = null,
             .target_building = null,
             .forced_target_unit = null,
@@ -135,6 +139,14 @@ pub const Unit = struct {
         }
         if (self.hit_flash > 0) {
             self.hit_flash = @max(0.0, self.hit_flash - dt);
+        }
+        self.combat_idle_timer = @min(10.0, self.combat_idle_timer + dt);
+
+        // USA Repair Drone: armored vehicles slowly self-repair when out of combat for 3s+
+        if (self.faction == .USA and self.combat_idle_timer >= 3.0 and self.health < self.max_health) {
+            if (self.unit_type == .Humvee or self.unit_type == .Crusader or self.unit_type == .Paladin) {
+                self.health = @min(self.max_health, self.health + 4.0 * dt);
+            }
         }
 
         // Elite / Heroic passive self-repair
@@ -247,6 +259,7 @@ pub const Unit = struct {
         if (!self.is_alive) return false;
         self.health -= dmg;
         self.hit_flash = 0.13;
+        self.combat_idle_timer = 0.0;
         if (self.health <= 0) {
             self.health = 0;
             self.is_alive = false;
@@ -296,17 +309,21 @@ pub const Unit = struct {
     }
 
     pub fn attack(self: *Unit, target_idx: usize) void {
-        const cd_mult: f32 = if (self.veterancy >= 3) 0.78 else if (self.veterancy >= 1) 0.90 else 1.0;
-        self.attack_timer = self.attack_cooldown * cd_mult;
+        const vet_mult: f32 = if (self.veterancy >= 3) 0.78 else if (self.veterancy >= 1) 0.90 else 1.0;
+        const horde_mult: f32 = if (self.has_horde_bonus) 0.82 else 1.0;
+        self.attack_timer = self.attack_cooldown * vet_mult * horde_mult;
         self.recoil = 1.0;
+        self.combat_idle_timer = 0.0;
         self.target_unit = target_idx;
         self.target_building = null;
     }
 
     pub fn attackBuilding(self: *Unit, bld_idx: usize) void {
-        const cd_mult: f32 = if (self.veterancy >= 3) 0.78 else if (self.veterancy >= 1) 0.90 else 1.0;
-        self.attack_timer = self.attack_cooldown * cd_mult;
+        const vet_mult: f32 = if (self.veterancy >= 3) 0.78 else if (self.veterancy >= 1) 0.90 else 1.0;
+        const horde_mult: f32 = if (self.has_horde_bonus) 0.82 else 1.0;
+        self.attack_timer = self.attack_cooldown * vet_mult * horde_mult;
         self.recoil = 1.0;
+        self.combat_idle_timer = 0.0;
         self.target_building = bld_idx;
         self.target_unit = null;
     }

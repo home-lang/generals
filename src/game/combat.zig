@@ -169,9 +169,25 @@ pub const CombatSystem = struct {
         const all_units = unit_manager.getUnits();
         const all_buildings = building_manager.getBuildings();
 
-        // 0. Signature Faction Hero Perks: Overlord Propaganda Aura & Paladin Point-Defense Laser
+        // 0. Signature Faction Doctrines: China Horde Bonus, Overlord Propaganda Aura & Paladin Point-Defense Laser
         for (all_units, 0..) |*unit, i| {
             if (!unit.is_alive) continue;
+            unit.has_horde_bonus = false;
+            if (unit.faction == .China and unit.unit_type != .Worker) {
+                var nearby_china: usize = 0;
+                for (all_units) |other| {
+                    if (!other.is_alive or other.faction != .China or other.unit_type == .Worker) continue;
+                    const dx = other.x - unit.x;
+                    const dy = other.y - unit.y;
+                    if (dx * dx + dy * dy <= 120.0 * 120.0) {
+                        nearby_china += 1;
+                        if (nearby_china >= 4) {
+                            unit.has_horde_bonus = true;
+                            break;
+                        }
+                    }
+                }
+            }
             if (unit.unit_type == .Overlord) {
                 for (all_units, 0..) |*ally, j| {
                     if (i == j or !ally.is_alive or ally.faction != unit.faction or ally.health >= ally.max_health) continue;
@@ -628,6 +644,11 @@ pub const CombatSystem = struct {
                     const destroyed = bld.takeDamage(p.damage);
                     if (destroyed) {
                         self.emitEvent(.{ .kind = .BuildingDestroyed, .x = bld.centerX(), .y = bld.centerY(), .radius = @max(bld.width, bld.height) * 0.85, .faction = bld.faction });
+                        // Signature GLA Hole Ambush: 2 Rebels emerge from destroyed GLA production structures!
+                        if (bld.faction == .GLA and (bld.building_type == .CommandCenter or bld.building_type == .Barracks or bld.building_type == .WarFactory)) {
+                            _ = unit_manager.addUnit(units.Unit.create(bld.centerX() - 18.0, bld.centerY(), .GLA, .Infantry));
+                            _ = unit_manager.addUnit(units.Unit.create(bld.centerX() + 18.0, bld.centerY(), .GLA, .Infantry));
+                        }
                         if (p.attacker_unit_idx) |a_idx| {
                             if (unit_manager.getUnit(a_idx)) |attacker| {
                                 if (attacker.is_alive and attacker.addKill()) {
@@ -833,4 +854,51 @@ test "Team2v1 alliance prevents AI factions from firing on each other while enga
     cs.stepWithOptions(&um, &bm, 0.05, .USA, null, true);
     try std.testing.expect(cs.projectile_count >= 2);
     try std.testing.expectEqual(@as(?usize, usa_idx), um.units[chi_idx].target_unit);
+}
+
+test "China Horde Bonus, USA Repair Drone, and GLA Rebel Hole activate cleanly" {
+    var cs = CombatSystem.init();
+    var um = units.UnitManager.init();
+    var bm = buildings.BuildingManager.init();
+
+    // 4 Chinese combat units within 120px activate Horde Bonus!
+    const c0 = um.addUnit(units.Unit.create(300, 300, .China, .Battlemaster)).?;
+    _ = um.addUnit(units.Unit.create(330, 300, .China, .Battlemaster));
+    _ = um.addUnit(units.Unit.create(300, 330, .China, .Infantry));
+    _ = um.addUnit(units.Unit.create(330, 330, .China, .Infantry));
+    cs.step(&um, &bm, 0.05, .China);
+    try std.testing.expect(um.units[c0].has_horde_bonus);
+
+    // USA Crusader repairs via Battle Drone after 3s out of combat
+    const usa_tank = um.addUnit(units.Unit.create(900, 900, .USA, .Crusader)).?;
+    um.units[usa_tank].health = 100;
+    um.units[usa_tank].combat_idle_timer = 3.5;
+    um.units[usa_tank].update(1.0);
+    try std.testing.expect(um.units[usa_tank].health > 103.0);
+
+    // Destroying a GLA Barracks spawns 2 defensive Rebels from the rubble!
+    const gla_bks = bm.addBuilding(buildings.Building.create(1200, 600, .Barracks, .GLA)).?;
+    bm.buildings[gla_bks].health = 10;
+    const before_gla = um.aliveCountForFaction(.GLA);
+    cs.spawnProjectile(.{
+        .x = 1230,
+        .y = 630,
+        .prev_x = 1220,
+        .prev_y = 630,
+        .target_x = bm.buildings[gla_bks].centerX(),
+        .target_y = bm.buildings[gla_bks].centerY(),
+        .speed = 500,
+        .damage = 50,
+        .splash_radius = 0,
+        .kind = .Shell,
+        .faction = .USA,
+        .attacker_unit_idx = null,
+        .target_unit_idx = null,
+        .target_building_idx = gla_bks,
+        .is_active = true,
+        .lifetime = 1.0,
+    });
+    cs.step(&um, &bm, 0.1, .USA);
+    try std.testing.expect(!bm.buildings[gla_bks].is_alive);
+    try std.testing.expectEqual(before_gla + 2, um.aliveCountForFaction(.GLA));
 }

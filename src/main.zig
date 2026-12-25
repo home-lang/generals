@@ -4376,10 +4376,12 @@ fn renderUnits(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const Mai
             .b = @min(1.0, base_colors.b + flash_u * 0.65),
         };
 
-        // Overlord Propaganda Aura ring (subtle tactical healing aura!)
+        // Overlord Propaganda Aura ring & China Red-Star Horde Bonus ring!
         if (unit.unit_type == .Overlord) {
             const aura_pulse: f32 = 0.2 + 0.12 * @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.1);
             sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, 135.0, 0.96, 0.36, 0.16, aura_pulse);
+        } else if (unit.has_horde_bonus) {
+            sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, unit.size * 0.64, 0.98, 0.22, 0.14, 0.55);
         }
 
         // Selection circle (+ subtle weapon range preview when single unit selected)
@@ -4489,6 +4491,19 @@ fn renderUnits(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const Mai
             } else {
                 // Crusader / Battlemaster / standard main battle tank cannon
                 sprite_renderer_draw_line(renderer, ctx, kick_x, kick_y, kick_x + cos_a * barrel_len, kick_y + sin_a * barrel_len, 3.8, 0.22, 0.22, 0.25, 1.0);
+            }
+        }
+
+        // USA Orbiting Battle Repair Drone on Humvee, Crusader & Paladin!
+        if (unit.faction == .USA and (unit.unit_type == .Humvee or unit.unit_type == .Crusader or unit.unit_type == .Paladin)) {
+            const drone_ang = @as(f32, @floatFromInt(state.frame_count)) * 0.09 + @as(f32, @floatFromInt(unit_idx)) * 1.3;
+            const dr_x = sx + @cos(drone_ang) * (half_size + 7.5);
+            const dr_y = sy + @sin(drone_ang) * (half_size + 7.5);
+            const repairing = unit.combat_idle_timer >= 3.0 and unit.health < unit.max_health;
+            sprite_renderer_draw_filled_circle(renderer, ctx, dr_x, dr_y, 3.2, 0.78, 0.86, 0.94, 0.95);
+            sprite_renderer_draw_filled_circle(renderer, ctx, dr_x, dr_y, 1.6, if (repairing) 0.2 else 0.3, if (repairing) 1.0 else 0.82, if (repairing) 0.45 else 1.0, 1.0);
+            if (repairing) {
+                sprite_renderer_draw_line(renderer, ctx, dr_x, dr_y, sx, sy, 1.6, 0.25, 0.96, 0.55, 0.75);
             }
         }
 
