@@ -101,6 +101,7 @@ pub const AIController = struct {
 
         if (self.think_timer >= self.think_interval) {
             self.think_timer = 0;
+            self.manageBase(building_manager, ai_money);
             self.think(unit_manager, building_manager, production_queue, ai_money);
         }
 
@@ -124,6 +125,124 @@ pub const AIController = struct {
             }
         }
         return .{ .x = types.WORLD_WIDTH * 0.5, .y = types.WORLD_HEIGHT * 0.5 };
+    }
+
+    fn findOpenBuildSpot(
+        base_x: f32,
+        base_y: f32,
+        btype: types.BuildingType,
+        building_manager: *const buildings.BuildingManager,
+    ) ?struct { x: f32, y: f32 } {
+        const stats = types.getBuildingStats(btype);
+        // Bias placement toward the map center (front of base!)
+        const dir_x: f32 = if (base_x < types.WORLD_WIDTH * 0.5) 1.0 else -1.0;
+        const dir_y: f32 = if (base_y < types.WORLD_HEIGHT * 0.5) 1.0 else -1.0;
+        const offsets = [_][2]f32{
+            .{ dir_x * 165.0, dir_y * 75.0 },
+            .{ dir_x * 75.0, dir_y * 165.0 },
+            .{ dir_x * 220.0, dir_y * 155.0 },
+            .{ dir_x * 260.0, dir_y * 30.0 },
+            .{ dir_x * 20.0, dir_y * 250.0 },
+            .{ -dir_x * 95.0, dir_y * 115.0 },
+        };
+        for (offsets) |off| {
+            const x = std.math.clamp(base_x + off[0] - stats.width * 0.5, 24.0, types.WORLD_WIDTH - stats.width - 24.0);
+            const y = std.math.clamp(base_y + off[1] - stats.height * 0.5, 24.0, types.WORLD_HEIGHT - stats.height - 24.0);
+            if (!building_manager.overlapsRect(x, y, stats.width, stats.height, 14.0)) {
+                return .{ .x = x, .y = y };
+            }
+        }
+        return null;
+    }
+
+    fn manageBase(
+        self: *AIController,
+        building_manager: *buildings.BuildingManager,
+        ai_money: *i32,
+    ) void {
+        var has_cc = false;
+        var has_barracks = false;
+        var has_factory = false;
+        var turret_count: usize = 0;
+
+        for (building_manager.getBuildings()) |*b| {
+            if (!b.is_alive or b.faction != self.faction) continue;
+            switch (b.building_type) {
+                .CommandCenter => has_cc = true,
+                .Barracks => has_barracks = true,
+                .WarFactory => has_factory = true,
+                .DefenseTurret => turret_count += 1,
+                else => {},
+            }
+            // Repair damaged AI structures when affordable
+            if (b.health < b.max_health * 0.85 and ai_money.* >= 120) {
+                const heal: f32 = switch (self.difficulty) {
+                    .Easy => 45.0,
+                    .Normal => 85.0,
+                    .Hard => 130.0,
+                };
+                b.health = @min(b.max_health, b.health + heal);
+                ai_money.* -= 35;
+            }
+        }
+
+        if (!has_cc) return;
+        const base = self.getBaseCenter(building_manager);
+
+        // 1. Keep power positive for USA/China
+        if (self.faction != .GLA) {
+            const pwr = building_manager.calculatePower(self.faction);
+            const pp_cost = types.getBuildingStats(.PowerPlant).cost;
+            if (pwr.net < 2 and ai_money.* >= pp_cost) {
+                if (findOpenBuildSpot(base.x, base.y, .PowerPlant, building_manager)) |pos| {
+                    if (building_manager.addBuilding(buildings.Building.create(pos.x, pos.y, .PowerPlant, self.faction)) != null) {
+                        ai_money.* -= pp_cost;
+                        return;
+                    }
+                }
+            }
+        }
+
+        // 2. Rebuild lost Barracks or War Factory
+        if (!has_barracks) {
+            const cost = types.getBuildingStats(.Barracks).cost;
+            if (ai_money.* >= cost) {
+                if (findOpenBuildSpot(base.x, base.y, .Barracks, building_manager)) |pos| {
+                    if (building_manager.addBuilding(buildings.Building.create(pos.x, pos.y, .Barracks, self.faction)) != null) {
+                        ai_money.* -= cost;
+                        return;
+                    }
+                }
+            }
+        }
+        if (!has_factory) {
+            const cost = types.getBuildingStats(.WarFactory).cost;
+            if (ai_money.* >= cost + 200) {
+                if (findOpenBuildSpot(base.x, base.y, .WarFactory, building_manager)) |pos| {
+                    if (building_manager.addBuilding(buildings.Building.create(pos.x, pos.y, .WarFactory, self.faction)) != null) {
+                        ai_money.* -= cost;
+                        return;
+                    }
+                }
+            }
+        }
+
+        // 3. Construct Defense Turrets around base based on difficulty
+        const max_turrets: usize = switch (self.difficulty) {
+            .Easy => 1,
+            .Normal => 2,
+            .Hard => 3,
+        };
+        if (turret_count < max_turrets) {
+            const t_cost = types.getBuildingStats(.DefenseTurret).cost;
+            if (ai_money.* >= t_cost + 400) {
+                if (findOpenBuildSpot(base.x, base.y, .DefenseTurret, building_manager)) |pos| {
+                    if (building_manager.addBuilding(buildings.Building.create(pos.x, pos.y, .DefenseTurret, self.faction)) != null) {
+                        ai_money.* -= t_cost;
+                    }
+                }
+            }
+        }
     }
 
     fn think(
@@ -380,4 +499,27 @@ test "AI trains units and excludes workers from attack waves" {
     try std.testing.expectApproxEqAbs(@as(f32, 1500.0), um.units[w_idx].target_x, 1.0);
     // Tank must be sent toward USA CC
     try std.testing.expect(um.units[t_idx].attack_move);
+}
+
+test "AI repairs damaged buildings and constructs defense turrets" {
+    var ai = AIController.initWithDifficulty(.China, .Normal);
+    var um = units.UnitManager.init();
+    var bm = buildings.BuildingManager.init();
+    var pq = buildings.ProductionQueue.init();
+    var money: i32 = 3000;
+
+    const cc_idx = bm.addBuilding(buildings.Building.create(1500, 1000, .CommandCenter, .China)).?;
+    _ = bm.addBuilding(buildings.Building.create(1400, 1000, .PowerPlant, .China));
+    _ = bm.addBuilding(buildings.Building.create(1300, 1000, .Barracks, .China));
+    _ = bm.addBuilding(buildings.Building.create(1500, 880, .WarFactory, .China));
+    bm.buildings[cc_idx].health = 1000;
+
+    ai.update(2.5, &um, &bm, &pq, &money);
+    try std.testing.expect(bm.buildings[cc_idx].health > 1000);
+
+    var turrets: usize = 0;
+    for (bm.getBuildings()) |b| {
+        if (b.is_alive and b.faction == .China and b.building_type == .DefenseTurret) turrets += 1;
+    }
+    try std.testing.expect(turrets >= 1);
 }
