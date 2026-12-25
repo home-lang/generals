@@ -516,6 +516,8 @@ const MainState = struct {
     units_trained: u32,
     enemies_destroyed: u32,
     buildings_destroyed: u32,
+    total_earned: i32,
+    new_record_set: bool,
     career_wins: u32,
     career_losses: u32,
     career_kills: u32,
@@ -631,6 +633,8 @@ const MainState = struct {
             .units_trained = 0,
             .enemies_destroyed = 0,
             .buildings_destroyed = 0,
+            .total_earned = 0,
+            .new_record_set = false,
             .career_wins = 0,
             .career_losses = 0,
             .career_kills = 0,
@@ -789,6 +793,8 @@ const MainState = struct {
         self.units_trained = 0;
         self.enemies_destroyed = 0;
         self.buildings_destroyed = 0;
+        self.total_earned = 0;
+        self.new_record_set = false;
         self.eva_message = if (self.menu_victory_mode == .DestroyAllEnemyCommandCenters)
             "SKIRMISH STARTED - DESTROY ENEMY COMMAND CENTERS"
         else
@@ -849,8 +855,14 @@ const MainState = struct {
             self.notifyEva(game.GeneralsRank.perkBanner(new_rank), false);
             playAudioCue(.UnitPromoted, self.game_state.player_faction);
             switch (new_rank) {
-                2 => self.game_state.player_money += 300,
-                4 => self.game_state.player_money += 600,
+                2 => {
+                    self.game_state.player_money += 300;
+                    self.total_earned += 300;
+                },
+                4 => {
+                    self.game_state.player_money += 600;
+                    self.total_earned += 600;
+                },
                 5 => {
                     for (self.game_state.unit_manager.getUnits()) |*u| {
                         if (u.is_alive and u.faction == self.game_state.player_faction) {
@@ -2504,11 +2516,13 @@ fn updateGame(state: *MainState, dt: f32) void {
                 state.notifyEva("OIL DERRICK CAPTURED! +$250 + PASSIVE INCOME", false);
                 state.addFloatingText(oev.x, oev.y - 22, "+$250 CAPTURED!", 1.0, 0.88, 0.2);
                 playAudioCue(.BuildingCaptured, state.game_state.player_faction);
+                state.total_earned += 250;
                 state.awardGeneralXp(35);
             } else {
                 state.notifyEva("ENEMY CAPTURED AN OIL DERRICK!", true);
             }
         } else if (oev.faction == state.game_state.player_faction) {
+            state.total_earned += 60;
             state.addFloatingText(oev.x, oev.y - 18, "+$60", 0.98, 0.86, 0.25);
         }
     }
@@ -2530,6 +2544,7 @@ fn updateGame(state: *MainState, dt: f32) void {
                 .Salvage => "SALVAGE CRATE: UNIT PROMOTED!",
             };
             state.notifyEva(msg, false);
+            if (pickup.kind == .Cash) state.total_earned += 500;
             playAudioCue(if (pickup.kind == .Cash) .CashCrate else .UnitPromoted, state.game_state.player_faction);
             state.addOrderMarker(pickup.x, pickup.y, false);
             const popup: []const u8 = switch (pickup.kind) {
@@ -2558,6 +2573,7 @@ fn updateGame(state: *MainState, dt: f32) void {
             const elapsed: u32 = @max(1, @as(u32, @intFromFloat(state.match_time)));
             if (state.career_best_sec == 0 or elapsed < state.career_best_sec) {
                 state.career_best_sec = elapsed;
+                state.new_record_set = true;
             }
         } else {
             state.career_losses +|= 1;
@@ -2863,6 +2879,7 @@ fn updateWorkers(state: *MainState, dt: f32) void {
                             if (dist < dropoff_distance) {
                                 if (unit.faction == state.game_state.player_faction) {
                                     state.game_state.player_money += worker.carried_resources;
+                                    state.total_earned += worker.carried_resources;
                                     state.addFloatingText(unit.x, unit.y - 16, "+$300", 1.0, 0.88, 0.22);
                                 } else {
                                     for (0..2) |ai_i| {
@@ -3166,6 +3183,7 @@ fn processCombat(state: *MainState, dt: f32) void {
             .SalvageBonus => {
                 if (ev.faction == state.game_state.player_faction) {
                     state.game_state.player_money += 45;
+                    state.total_earned += 45;
                     state.addFloatingText(ev.x, ev.y - 16, "+$45 SCRAP", 0.96, 0.78, 0.25);
                 } else {
                     for (0..2) |ai_i| {
@@ -4588,11 +4606,13 @@ fn renderUnits(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const Mai
         if (unit.veterancy > 0) {
             var v: u8 = 0;
             while (v < unit.veterancy) : (v += 1) {
-                const vx = sx - half_size + @as(f32, @floatFromInt(v)) * 7.0;
-                const vy = sy - half_size - 16.0;
-                const star_r: f32 = if (unit.veterancy >= 3) 1.0 else 0.95;
-                const star_g: f32 = if (unit.veterancy >= 3) 0.3 else 0.82;
-                sprite_renderer_draw_rect(renderer, ctx, vx, vy, 5, 5, star_r, star_g, 0.1, 1.0);
+                const vx = sx - half_size + @as(f32, @floatFromInt(v)) * 7.5;
+                const vy = sy - half_size - 17.0;
+                const sr: f32 = if (unit.veterancy >= 3) 1.0 else if (unit.veterancy == 2) 0.45 else 0.98;
+                const sg: f32 = if (unit.veterancy >= 3) 0.28 else if (unit.veterancy == 2) 0.92 else 0.82;
+                const sb: f32 = if (unit.veterancy >= 3) 0.12 else if (unit.veterancy == 2) 1.0 else 0.16;
+                sprite_renderer_draw_rect(renderer, ctx, vx - 1, vy - 1, 7, 7, 0.08, 0.08, 0.1, 0.9);
+                sprite_renderer_draw_rect(renderer, ctx, vx, vy, 5, 5, sr, sg, sb, 1.0);
             }
         }
 
@@ -4768,8 +4788,8 @@ fn renderGameOverOverlay(renderer: *SpriteRenderer, ctx: *RenderContext, state: 
 
     sprite_renderer_draw_rect(renderer, ctx, 0, 0, screen_width, screen_height, 0.0, 0.0, 0.0, 0.72);
 
-    const box_w: f32 = 460;
-    const box_h: f32 = 280;
+    const box_w: f32 = 520;
+    const box_h: f32 = 312;
     const box_x = cx - box_w * 0.5;
     const box_y = cy - box_h * 0.5;
 
@@ -4781,23 +4801,38 @@ fn renderGameOverOverlay(renderer: *SpriteRenderer, ctx: *RenderContext, state: 
     sprite_renderer_draw_rect(renderer, ctx, box_x - 4, box_y - 4, box_w + 8, box_h + 8, ar, ag, ab, 1.0);
     sprite_renderer_draw_rect(renderer, ctx, box_x, box_y, box_w, box_h, 0.09, 0.11, 0.15, 0.98);
 
-    drawTextCentered(renderer, ctx, cx, box_y + 24, if (is_win) "VICTORY!" else "DEFEAT", 4.2, ar, ag, ab, 1.0);
+    drawTextCentered(renderer, ctx, cx, box_y + 20, if (is_win) "VICTORY!" else "DEFEAT", 4.1, ar, ag, ab, 1.0);
     const sub_msg: []const u8 = if (is_win)
         (if (state.victory_checker.victory_condition == .DestroyAllEnemyCommandCenters) "ALL ENEMY COMMAND CENTERS DESTROYED" else "ALL ENEMY STRUCTURES ANNIHILATED")
     else
         (if (state.victory_checker.victory_condition == .DestroyAllEnemyCommandCenters) "YOUR COMMAND CENTER WAS DESTROYED" else "ALL YOUR STRUCTURES WERE DESTROYED");
-    drawTextCentered(renderer, ctx, cx, box_y + 66, sub_msg, 1.4, 0.82, 0.85, 0.9, 1.0);
+    drawTextCentered(renderer, ctx, cx, box_y + 62, sub_msg, 1.35, 0.82, 0.85, 0.9, 1.0);
 
-    // Match statistics
-    var buf: [64]u8 = undefined;
+    // Match debrief statistics
+    var buf: [80]u8 = undefined;
     const mins: u32 = @as(u32, @intFromFloat(state.match_time)) / 60;
     const secs: u32 = @as(u32, @intFromFloat(state.match_time)) % 60;
-    const time_str = std.fmt.bufPrint(&buf, "TIME: {d:0>2}:{d:0>2}  |  DIFFICULTY: {s}", .{ mins, secs, state.difficulty.label() }) catch "";
-    drawTextCentered(renderer, ctx, cx, box_y + 102, time_str, 1.6, 0.75, 0.84, 0.92, 1.0);
+    const time_str = std.fmt.bufPrint(&buf, "{s} | {s} | {s} | {d:0>2}:{d:0>2}", .{
+        state.current_map.label(),
+        state.active_match_mode.label(),
+        state.difficulty.label(),
+        mins,
+        secs,
+    }) catch "";
+    drawTextCentered(renderer, ctx, cx, box_y + 92, time_str, 1.4, 0.72, 0.84, 0.94, 1.0);
 
-    var buf2: [64]u8 = undefined;
+    var buf2: [80]u8 = undefined;
     const stat_str = std.fmt.bufPrint(&buf2, "TRAINED: {d}  |  KILLS: {d}  |  RAZED: {d}", .{ state.units_trained, state.enemies_destroyed, state.buildings_destroyed }) catch "";
-    drawTextCentered(renderer, ctx, cx, box_y + 132, stat_str, 1.6, 0.9, 0.84, 0.55, 1.0);
+    drawTextCentered(renderer, ctx, cx, box_y + 122, stat_str, 1.5, 0.95, 0.86, 0.45, 1.0);
+
+    var buf3: [80]u8 = undefined;
+    const econ_str = std.fmt.bufPrint(&buf3, "{s} ({d} XP)  |  EARNED: ${d}", .{ state.general_rank.title(), state.general_rank.xp, state.total_earned }) catch "";
+    drawTextCentered(renderer, ctx, cx, box_y + 150, econ_str, 1.45, 0.45, 0.94, 0.65, 1.0);
+
+    if (state.new_record_set) {
+        const pulse: f32 = 0.65 + 0.35 * @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.22);
+        drawTextCentered(renderer, ctx, cx, box_y + 180, "* NEW FASTEST VICTORY RECORD! *", 1.45, 1.0, 0.88, 0.22, pulse);
+    }
 
     // Play Again & Main Menu buttons
     const btn_y = cy + 80;
@@ -4925,7 +4960,10 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
     if (state.current_mouse_y <= 40) {
         var top_tip_buf: [96]u8 = undefined;
         var top_tip: ?[]const u8 = null;
-        if (state.current_mouse_x >= 426 and state.current_mouse_x <= 526) {
+        if (state.current_mouse_x >= 90 and state.current_mouse_x <= 210) {
+            const per_min: i32 = if (state.match_time >= 5.0) @intFromFloat(@as(f32, @floatFromInt(state.total_earned)) * 60.0 / state.match_time) else 0;
+            top_tip = std.fmt.bufPrint(&top_tip_buf, "EARNED THIS MATCH: ${d}  |  AVG INCOME: +${d}/MIN", .{ state.total_earned, per_min }) catch null;
+        } else if (state.current_mouse_x >= 426 and state.current_mouse_x <= 526) {
             top_tip = "CLICK TO SELECT ALL COMBAT UNITS (CMD+A)";
         } else if (state.current_mouse_x >= 534 and state.current_mouse_x <= 638) {
             top_tip = "CLICK TO CYCLE & CENTER ON DOZERS / WORKERS (TAB)";
