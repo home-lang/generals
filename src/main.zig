@@ -161,6 +161,15 @@ const MuzzleFlash = struct {
     is_active: bool,
 };
 
+const OrderMarker = struct {
+    x: f32,
+    y: f32,
+    lifetime: f32,
+    max_lifetime: f32,
+    is_attack: bool,
+    is_active: bool,
+};
+
 // =============================================================================
 // Main Game State (combines modules with rendering state)
 // =============================================================================
@@ -194,10 +203,18 @@ const MainState = struct {
     game_state: game.GameState,
 
     // Visual effects (rendering only)
-    explosions: [32]Explosion,
+    explosions: [48]Explosion,
     explosion_count: usize,
-    muzzle_flashes: [32]MuzzleFlash,
+    muzzle_flashes: [48]MuzzleFlash,
     muzzle_flash_count: usize,
+    order_markers: [16]OrderMarker,
+    order_marker_count: usize,
+
+    // Combat system (projectiles, building combat, turrets, counters)
+    combat_system: game.CombatSystem,
+
+    // Attack-move targeting mode (toggled by G key)
+    attack_move_mode: bool,
 
     // Selection box (drag selection)
     selection_start_x: f32,
@@ -253,6 +270,10 @@ const MainState = struct {
             .explosion_count = 0,
             .muzzle_flashes = undefined,
             .muzzle_flash_count = 0,
+            .order_markers = undefined,
+            .order_marker_count = 0,
+            .combat_system = game.CombatSystem.init(),
+            .attack_move_mode = false,
             .selection_start_x = 0,
             .selection_start_y = 0,
             .is_selecting = false,
@@ -354,7 +375,7 @@ const MainState = struct {
     }
 
     pub fn addExplosion(self: *MainState, x: f32, y: f32, max_radius: f32) void {
-        if (self.explosion_count < 32) {
+        if (self.explosion_count < 48) {
             self.explosions[self.explosion_count] = Explosion{
                 .x = x,
                 .y = y,
@@ -369,7 +390,7 @@ const MainState = struct {
     }
 
     pub fn addMuzzleFlash(self: *MainState, x: f32, y: f32) void {
-        if (self.muzzle_flash_count < 32) {
+        if (self.muzzle_flash_count < 48) {
             self.muzzle_flashes[self.muzzle_flash_count] = MuzzleFlash{
                 .x = x,
                 .y = y,
@@ -377,6 +398,20 @@ const MainState = struct {
                 .is_active = true,
             };
             self.muzzle_flash_count += 1;
+        }
+    }
+
+    pub fn addOrderMarker(self: *MainState, x: f32, y: f32, is_attack: bool) void {
+        if (self.order_marker_count < 16) {
+            self.order_markers[self.order_marker_count] = OrderMarker{
+                .x = x,
+                .y = y,
+                .lifetime = 0.55,
+                .max_lifetime = 0.55,
+                .is_attack = is_attack,
+                .is_active = true,
+            };
+            self.order_marker_count += 1;
         }
     }
 
@@ -431,27 +466,68 @@ const MainState = struct {
         }
     }
 
-    // Move all selected units
+    // Move or attack-move all selected units in clean formation
     pub fn moveSelectedUnits(self: *MainState, target_x: f32, target_y: f32) void {
+        self.commandSelectedUnits(target_x, target_y, false);
+    }
+
+    pub fn commandSelectedUnits(self: *MainState, target_x: f32, target_y: f32, attack_move: bool) void {
         if (self.selected_unit_count == 0) return;
 
-        // Calculate formation offsets for multiple units
-        const spacing: f32 = 30.0;
-        var col: usize = 0;
-        var row: usize = 0;
-        const units_per_row: usize = 5;
+        const spacing: f32 = 34.0;
+        const count = self.selected_unit_count;
+        const cols: usize = @max(1, @as(usize, @intFromFloat(@ceil(@sqrt(@as(f32, @floatFromInt(count)))))));
+        const rows: usize = (count + cols - 1) / cols;
 
+        var i: usize = 0;
         for (self.selected_units[0..self.selected_unit_count]) |idx| {
             if (self.game_state.unit_manager.getUnit(idx)) |unit| {
-                const offset_x = @as(f32, @floatFromInt(col)) * spacing - @as(f32, @floatFromInt(units_per_row / 2)) * spacing;
-                const offset_y = @as(f32, @floatFromInt(row)) * spacing;
-                unit.moveTo(target_x + offset_x, target_y + offset_y);
-
-                col += 1;
-                if (col >= units_per_row) {
-                    col = 0;
-                    row += 1;
+                if (!unit.is_alive) continue;
+                const col = i % cols;
+                const row = i / cols;
+                const offset_x = (@as(f32, @floatFromInt(col)) - @as(f32, @floatFromInt(cols - 1)) * 0.5) * spacing;
+                const offset_y = (@as(f32, @floatFromInt(row)) - @as(f32, @floatFromInt(rows - 1)) * 0.5) * spacing;
+                if (attack_move and unit.unit_type != .Worker) {
+                    unit.attackMoveTo(target_x + offset_x, target_y + offset_y);
+                } else {
+                    unit.moveTo(target_x + offset_x, target_y + offset_y);
                 }
+                i += 1;
+            }
+        }
+        self.addOrderMarker(target_x, target_y, attack_move);
+    }
+
+    pub fn focusFireUnit(self: *MainState, enemy_idx: usize) void {
+        for (self.selected_units[0..self.selected_unit_count]) |idx| {
+            if (self.game_state.unit_manager.getUnit(idx)) |unit| {
+                if (unit.is_alive and unit.unit_type != .Worker) {
+                    unit.setForcedTargetUnit(enemy_idx);
+                }
+            }
+        }
+        if (self.game_state.unit_manager.getUnitConst(enemy_idx)) |enemy| {
+            self.addOrderMarker(enemy.x, enemy.y, true);
+        }
+    }
+
+    pub fn focusFireBuilding(self: *MainState, bld_idx: usize) void {
+        for (self.selected_units[0..self.selected_unit_count]) |idx| {
+            if (self.game_state.unit_manager.getUnit(idx)) |unit| {
+                if (unit.is_alive and unit.unit_type != .Worker) {
+                    unit.setForcedTargetBuilding(bld_idx);
+                }
+            }
+        }
+        if (self.game_state.building_manager.getBuildingConst(bld_idx)) |bld| {
+            self.addOrderMarker(bld.centerX(), bld.centerY(), true);
+        }
+    }
+
+    pub fn stopSelectedUnits(self: *MainState) void {
+        for (self.selected_units[0..self.selected_unit_count]) |idx| {
+            if (self.game_state.unit_manager.getUnit(idx)) |unit| {
+                if (unit.is_alive) unit.stop();
             }
         }
     }
@@ -492,9 +568,12 @@ const MainState = struct {
         self.game_state = game.GameState.init();
         self.game_state.startSkirmish();
 
-        // Reset visual effects
+        // Reset visual effects & combat
         self.explosion_count = 0;
         self.muzzle_flash_count = 0;
+        self.order_marker_count = 0;
+        self.combat_system = game.CombatSystem.init();
+        self.attack_move_mode = false;
 
         // Reset selection
         self.selection_start_x = 0;
@@ -688,6 +767,30 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
         return; // Don't process other input while placing
     }
 
+    // Attack-move mode (G) and Stop (X) and Cancel (Escape)
+    if (window.key_x_pressed and state.selected_unit_count > 0) {
+        state.stopSelectedUnits();
+        state.attack_move_mode = false;
+    }
+    if (window.key_g_pressed and state.selected_unit_count > 0) {
+        state.attack_move_mode = !state.attack_move_mode;
+    }
+    if (window.key_escape_pressed) {
+        if (state.attack_move_mode) {
+            state.attack_move_mode = false;
+        } else if (state.selected_unit_count > 0 or state.game_state.selected_building_index != null) {
+            state.clearMultiSelection();
+            state.game_state.clearSelection();
+        }
+    }
+
+    // Handle attack-move click
+    if (state.attack_move_mode and left_clicked and mouse_y > 40 and mouse_y < hud_top and !in_minimap) {
+        state.commandSelectedUnits(world_x, world_y, true);
+        state.attack_move_mode = false;
+        return;
+    }
+
     // Drag selection - start
     if (left_clicked and !state.is_selecting) {
         // Skip if clicking on UI area
@@ -777,14 +880,51 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
         state.selectUnitsInRect(state.selection_start_x, state.selection_start_y, world_x, world_y);
     }
 
-    // Unit movement - right click moves all selected units
+    // Unit commands & building rally point on right click
     if (right_clicked and mouse_y > 40 and mouse_y < hud_top and !in_minimap) {
+        state.attack_move_mode = false;
         if (state.selected_unit_count > 0) {
-            state.moveSelectedUnits(world_x, world_y);
-        } else if (state.game_state.selected_unit_index) |idx| {
-            // Fallback to single selection
-            if (state.game_state.unit_manager.getUnit(idx)) |unit| {
-                unit.moveTo(world_x, world_y);
+            // Check if right-clicking an enemy unit (focus fire!)
+            var target_enemy_unit: ?usize = null;
+            for (state.game_state.unit_manager.getUnits(), 0..) |*u, i| {
+                if (!u.is_alive or u.faction == state.game_state.player_faction) continue;
+                if (state.fog_enabled and !state.fog_of_war.isVisible(u.x, u.y)) continue;
+                const dx = world_x - u.x;
+                const dy = world_y - u.y;
+                const r = @max(u.size * 0.7, 18.0);
+                if (dx * dx + dy * dy <= r * r) {
+                    target_enemy_unit = i;
+                    break;
+                }
+            }
+            if (target_enemy_unit) |enemy_idx| {
+                state.focusFireUnit(enemy_idx);
+            } else {
+                // Check if right-clicking an enemy building (focus fire building!)
+                var target_enemy_bld: ?usize = null;
+                for (state.game_state.building_manager.getBuildings(), 0..) |*bld, b_idx| {
+                    if (!bld.is_alive or bld.faction == state.game_state.player_faction) continue;
+                    if (world_x >= bld.x and world_x <= bld.x + bld.width and
+                        world_y >= bld.y and world_y <= bld.y + bld.height)
+                    {
+                        target_enemy_bld = b_idx;
+                        break;
+                    }
+                }
+                if (target_enemy_bld) |b_idx| {
+                    state.focusFireBuilding(b_idx);
+                } else {
+                    // Normal move or Shift+Right-Click attack-move
+                    state.commandSelectedUnits(world_x, world_y, shift);
+                }
+            }
+        } else if (state.game_state.selected_building_index) |bld_idx| {
+            // Set rally point for selected production building!
+            if (state.game_state.building_manager.getBuilding(bld_idx)) |bld| {
+                if (bld.is_alive and (bld.building_type == .Barracks or bld.building_type == .WarFactory or bld.building_type == .CommandCenter)) {
+                    bld.setRallyPoint(world_x, world_y);
+                    state.addOrderMarker(world_x, world_y, false);
+                }
             }
         }
     }
@@ -838,11 +978,36 @@ fn updateGame(state: *MainState, dt: f32) void {
         unit.update(dt);
     }
 
-    // Combat system
+    // Soft separation so units don't overlap into a single dot
+    state.game_state.unit_manager.resolveSeparation(dt);
+
+    // Prune dead units from current selection cleanly
+    var write: usize = 0;
+    for (0..state.selected_unit_count) |read| {
+        const idx = state.selected_units[read];
+        if (state.game_state.unit_manager.getUnitConst(idx)) |u| {
+            if (u.is_alive) {
+                state.selected_units[write] = idx;
+                write += 1;
+            }
+        }
+    }
+    state.selected_unit_count = write;
+    if (state.selected_unit_count == 0) {
+        state.game_state.selected_unit_index = null;
+    } else {
+        state.game_state.selected_unit_index = state.selected_units[0];
+    }
+
+    // Combat system (units vs units, units vs buildings, defense turrets, projectiles)
     processCombat(state, dt);
 
-    // Update production (player)
-    state.game_state.updateProduction(dt);
+    // Update production (player) & auto-register spawned workers!
+    if (state.game_state.updateProduction(dt)) |spawned| {
+        if (spawned.unit_type == .Worker) {
+            _ = state.worker_manager.registerWorker(spawned.unit_idx);
+        }
+    }
 
     // Update AI production queues
     updateAIProduction(state, dt);
@@ -884,29 +1049,37 @@ fn updateGame(state: *MainState, dt: f32) void {
     // Update visual effects
     updateExplosions(state, dt);
     updateMuzzleFlashes(state, dt);
+    updateOrderMarkers(state, dt);
 
     state.frame_count += 1;
 }
 
 fn updateAIProduction(state: *MainState, dt: f32) void {
     // Update China AI production
-    if (state.ai_china_production.update(dt)) |completed_type| {
-        // Find spawn point from building
-        const bld_idx = state.ai_china_production.building_idx;
-        if (state.game_state.building_manager.getBuilding(bld_idx)) |building| {
-            const spawn = building.getSpawnPoint();
-            _ = state.game_state.unit_manager.addUnit(game.Unit.create(spawn.x, spawn.y, .China, completed_type));
-            std.debug.print("[AI China] Produced unit: {any}\n", .{completed_type});
+    if (state.ai_china_production.update(dt)) |completed| {
+        if (state.game_state.building_manager.getBuilding(completed.building_idx)) |building| {
+            if (building.is_alive) {
+                const spawn = building.getSpawnPoint();
+                if (state.game_state.unit_manager.addUnit(game.Unit.create(spawn.x, spawn.y, .China, completed.unit_type))) |u_idx| {
+                    if (completed.unit_type == .Worker) {
+                        _ = state.worker_manager.registerWorker(u_idx);
+                    }
+                }
+            }
         }
     }
 
     // Update GLA AI production
-    if (state.ai_gla_production.update(dt)) |completed_type| {
-        const bld_idx = state.ai_gla_production.building_idx;
-        if (state.game_state.building_manager.getBuilding(bld_idx)) |building| {
-            const spawn = building.getSpawnPoint();
-            _ = state.game_state.unit_manager.addUnit(game.Unit.create(spawn.x, spawn.y, .GLA, completed_type));
-            std.debug.print("[AI GLA] Produced unit: {any}\n", .{completed_type});
+    if (state.ai_gla_production.update(dt)) |completed| {
+        if (state.game_state.building_manager.getBuilding(completed.building_idx)) |building| {
+            if (building.is_alive) {
+                const spawn = building.getSpawnPoint();
+                if (state.game_state.unit_manager.addUnit(game.Unit.create(spawn.x, spawn.y, .GLA, completed.unit_type))) |u_idx| {
+                    if (completed.unit_type == .Worker) {
+                        _ = state.worker_manager.registerWorker(u_idx);
+                    }
+                }
+            }
         }
     }
 }
@@ -917,23 +1090,18 @@ fn updateFogOfWar(state: *MainState) void {
     // Reset visibility to explored state
     state.fog_of_war.resetVisibility();
 
-    // Reveal areas around player units
-    const vision_radius: f32 = 150.0; // Default unit vision
+    // Reveal areas around player units using per-unit vision range
     for (state.game_state.unit_manager.units[0..state.game_state.unit_manager.count]) |unit| {
         if (unit.faction == state.game_state.player_faction and unit.is_alive) {
-            state.fog_of_war.revealArea(unit.x, unit.y, vision_radius);
+            state.fog_of_war.revealArea(unit.x, unit.y, unit.vision_range);
         }
     }
 
-    // Reveal areas around player buildings
-    const building_vision: f32 = 200.0;
+    // Reveal areas around alive player buildings
     for (state.game_state.building_manager.buildings[0..state.game_state.building_manager.count]) |building| {
-        if (building.faction == state.game_state.player_faction) {
-            state.fog_of_war.revealArea(
-                building.x + building.width / 2,
-                building.y + building.height / 2,
-                building_vision,
-            );
+        if (building.is_alive and building.faction == state.game_state.player_faction) {
+            const stats = game.types.getBuildingStats(building.building_type);
+            state.fog_of_war.revealArea(building.centerX(), building.centerY(), stats.vision);
         }
     }
 }
@@ -1094,90 +1262,61 @@ fn updateConstruction(state: *MainState, dt: f32) void {
 }
 
 fn processCombat(state: *MainState, dt: f32) void {
-    const all_units = state.game_state.unit_manager.getUnits();
+    state.combat_system.step(
+        &state.game_state.unit_manager,
+        &state.game_state.building_manager,
+        dt,
+        state.game_state.player_faction,
+    );
 
-    for (all_units, 0..) |*unit, i| {
-        if (!unit.is_alive) continue;
-        if (unit.attack_timer > 0) continue;
-
-        // Find nearest enemy within attack range
-        var closest_enemy: ?usize = null;
-        var closest_dist: f32 = unit.attack_range;
-
-        for (all_units, 0..) |*other, j| {
-            if (i == j or !other.is_alive) continue;
-            if (other.faction == unit.faction) continue;
-
-            const dist = unit.distanceTo(other);
-            if (dist < closest_dist) {
-                closest_dist = dist;
-                closest_enemy = j;
-            }
-        }
-
-        // Attack if enemy in range
-        if (closest_enemy) |enemy_idx| {
-            if (state.game_state.unit_manager.getUnit(enemy_idx)) |target| {
-                unit.attack(enemy_idx);
-
-                // Add muzzle flash
-                state.addMuzzleFlash(unit.x, unit.y);
-
-                // Deal damage
-                const died = target.takeDamage(unit.damage);
-                if (died) {
-                    state.addExplosion(target.x, target.y, target.size);
-                    std.debug.print("[COMBAT] Unit destroyed!\n", .{});
+    // Handle combat events (visual FX + cleanup for destroyed buildings)
+    for (state.combat_system.events[0..state.combat_system.event_count]) |ev| {
+        switch (ev.kind) {
+            .WeaponFired => state.addMuzzleFlash(ev.x, ev.y),
+            .UnitHit => state.addExplosion(ev.x, ev.y, 10.0),
+            .UnitDestroyed => state.addExplosion(ev.x, ev.y, ev.radius),
+            .BuildingDestroyed => {
+                state.addExplosion(ev.x, ev.y, ev.radius);
+                // Clear selection if the selected building was destroyed
+                if (state.game_state.selected_building_index) |sel_idx| {
+                    if (state.game_state.building_manager.getBuildingConst(sel_idx)) |b| {
+                        if (!b.is_alive) {
+                            state.game_state.selected_building_index = null;
+                        }
+                    }
                 }
-            }
+            },
+            .UnitPromoted => state.addExplosion(ev.x, ev.y, 20.0),
+            .BaseUnderAttack => {},
         }
     }
 
-    // Auto-attack: Player units chase nearby enemies (within sight range)
-    updatePlayerAutoAttack(state);
-
-    _ = dt;
+    // Cancel queued items from destroyed buildings
+    for (state.game_state.building_manager.getBuildings(), 0..) |b, b_idx| {
+        if (!b.is_alive) {
+            _ = state.game_state.production_queue.cancelForBuilding(b_idx);
+            _ = state.ai_china_production.cancelForBuilding(b_idx);
+            _ = state.ai_gla_production.cancelForBuilding(b_idx);
+        }
+    }
 }
 
-fn updatePlayerAutoAttack(state: *MainState) void {
-    const all_units = state.game_state.unit_manager.getUnits();
-    const sight_range: f32 = 200.0; // How far units will chase enemies
-
-    for (all_units) |*unit| {
-        if (!unit.is_alive) continue;
-        if (unit.faction != state.game_state.player_faction) continue;
-        if (unit.unit_type == .Worker) continue; // Workers don't auto-attack
-
-        // Check if unit is idle (at target position)
-        const dx = unit.target_x - unit.x;
-        const dy = unit.target_y - unit.y;
-        const dist_to_target = @sqrt(dx * dx + dy * dy);
-
-        if (dist_to_target < 10.0) {
-            // Unit is idle - look for nearby enemies to attack
-            var closest_enemy_idx: ?usize = null;
-            var closest_dist: f32 = sight_range;
-
-            for (all_units, 0..) |other, j| {
-                if (!other.is_alive) continue;
-                if (other.faction == unit.faction) continue;
-
-                const enemy_dx = other.x - unit.x;
-                const enemy_dy = other.y - unit.y;
-                const enemy_dist = @sqrt(enemy_dx * enemy_dx + enemy_dy * enemy_dy);
-
-                if (enemy_dist < closest_dist) {
-                    closest_dist = enemy_dist;
-                    closest_enemy_idx = j;
+fn updateOrderMarkers(state: *MainState, dt: f32) void {
+    var idx: usize = 0;
+    while (idx < state.order_marker_count) {
+        var m = &state.order_markers[idx];
+        if (m.is_active) {
+            m.lifetime -= dt;
+            if (m.lifetime <= 0) {
+                m.is_active = false;
+                if (idx < state.order_marker_count - 1) {
+                    state.order_markers[idx] = state.order_markers[state.order_marker_count - 1];
                 }
-            }
-
-            // Move towards nearby enemy
-            if (closest_enemy_idx) |enemy_idx| {
-                const enemy = &all_units[enemy_idx];
-                unit.moveTo(enemy.x, enemy.y);
+                state.order_marker_count -= 1;
+                continue;
             }
         }
+        idx += 1;
     }
 }
 
@@ -1551,8 +1690,69 @@ fn renderBuildings(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const
         sprite_renderer_draw_rect(renderer, ctx, sx, sy, 3, building.height, r * 0.6, g * 0.6, b * 0.6, 1.0);
         sprite_renderer_draw_rect(renderer, ctx, sx + building.width - 3, sy, 3, building.height, r * 0.6, g * 0.6, b * 0.6, 1.0);
 
-        // Detail
-        sprite_renderer_draw_rect(renderer, ctx, sx + building.width * 0.35, sy + building.height * 0.35, building.width * 0.3, building.height * 0.3, @min(1.0, r * 1.3), @min(1.0, g * 1.3), @min(1.0, b * 1.3), 1.0);
+        // Building detail by type
+        const cx = sx + building.width * 0.5;
+        const cy = sy + building.height * 0.5;
+        switch (building.building_type) {
+            .CommandCenter => {
+                // Landing pad + rotating radar dish
+                sprite_renderer_draw_rect(renderer, ctx, sx + 10, sy + 10, building.width - 20, building.height - 20, r * 0.85, g * 0.85, b * 0.85, 1.0);
+                sprite_renderer_draw_filled_circle(renderer, ctx, cx, cy, 18, 0.25, 0.27, 0.3, 1.0);
+                const radar_ang = @as(f32, @floatFromInt(state.frame_count)) * 0.04;
+                sprite_renderer_draw_line(renderer, ctx, cx, cy, cx + @cos(radar_ang) * 18, cy + @sin(radar_ang) * 18, 3.5, 0.9, 0.92, 0.95, 1.0);
+                sprite_renderer_draw_filled_circle(renderer, ctx, cx, cy, 5, 0.95, 0.8, 0.2, 1.0);
+            },
+            .PowerPlant => {
+                // Twin cooling towers + glowing power core
+                sprite_renderer_draw_filled_circle(renderer, ctx, sx + building.width * 0.3, cy, 13, 0.28, 0.3, 0.33, 1.0);
+                sprite_renderer_draw_filled_circle(renderer, ctx, sx + building.width * 0.7, cy, 13, 0.28, 0.3, 0.33, 1.0);
+                sprite_renderer_draw_filled_circle(renderer, ctx, sx + building.width * 0.3, cy, 7, 0.2, 0.85, 0.95, 0.9);
+                sprite_renderer_draw_filled_circle(renderer, ctx, sx + building.width * 0.7, cy, 7, 0.2, 0.85, 0.95, 0.9);
+            },
+            .Barracks => {
+                // Roof ridge + doorway
+                sprite_renderer_draw_rect(renderer, ctx, sx + 10, sy + 12, building.width - 20, building.height - 24, @min(1.0, r * 1.2), @min(1.0, g * 1.2), @min(1.0, b * 1.2), 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, sx + building.width - 14, cy - 10, 11, 20, 0.12, 0.12, 0.14, 1.0);
+            },
+            .WarFactory => {
+                // Vehicle bay + hazard stripes
+                sprite_renderer_draw_rect(renderer, ctx, sx + 10, sy + 10, building.width * 0.55, building.height - 20, 0.24, 0.25, 0.28, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, sx + building.width * 0.68, sy + 14, building.width * 0.26, building.height - 28, 0.12, 0.12, 0.14, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, sx + building.width * 0.65, sy + 10, 4, building.height - 20, 0.95, 0.75, 0.1, 1.0);
+            },
+            .SupplyCenter => {
+                // Loading dock + crates
+                sprite_renderer_draw_rect(renderer, ctx, sx + 10, sy + 10, building.width - 20, 14, 0.25, 0.25, 0.28, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, sx + 14, sy + 30, 18, 18, 0.85, 0.7, 0.25, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, sx + 38, sy + 32, 18, 16, 0.8, 0.65, 0.2, 1.0);
+            },
+            .DefenseTurret => {
+                // Fortified base + rotating weapon turret
+                sprite_renderer_draw_filled_circle(renderer, ctx, cx, cy, 17, 0.22, 0.24, 0.26, 1.0);
+                sprite_renderer_draw_filled_circle(renderer, ctx, cx, cy, 11, colors.r, colors.g, colors.b, 1.0);
+                const barrel_len: f32 = 22.0;
+                sprite_renderer_draw_line(
+                    renderer,
+                    ctx,
+                    cx,
+                    cy,
+                    cx + @cos(building.turret_angle) * barrel_len,
+                    cy + @sin(building.turret_angle) * barrel_len,
+                    5.0,
+                    0.82,
+                    0.84,
+                    0.88,
+                    1.0,
+                );
+            },
+        }
+
+        // Smoke / fire pulse on heavily damaged buildings (< 45% HP)
+        if (building.health < building.max_health * 0.45) {
+            const pulse: f32 = 0.55 + 0.35 * @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.18 + building.x);
+            sprite_renderer_draw_filled_circle(renderer, ctx, cx - 6, cy - 4, 12, 0.15, 0.14, 0.14, 0.55);
+            sprite_renderer_draw_filled_circle(renderer, ctx, cx - 4, cy - 2, 7, 1.0, 0.45, 0.08, pulse);
+        }
 
         // Health bar
         if (state.show_health_bars) {
@@ -1563,13 +1763,21 @@ fn renderBuildings(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const
             sprite_renderer_draw_rect(renderer, ctx, sx + 1, sy - 9, (building.width - 2) * health_pct, 4, hb_r, hb_g, 0.0, 1.0);
         }
 
-        // Selection highlight
+        // Selection highlight & Rally point line
         if (state.game_state.selected_building_index) |sel_idx| {
             if (sel_idx == i) {
                 sprite_renderer_draw_rect(renderer, ctx, sx - 2, sy - 2, building.width + 4, 2, 0.1, 1.0, 0.2, 1.0);
                 sprite_renderer_draw_rect(renderer, ctx, sx - 2, sy + building.height, building.width + 4, 2, 0.1, 1.0, 0.2, 1.0);
                 sprite_renderer_draw_rect(renderer, ctx, sx - 2, sy, 2, building.height, 0.1, 1.0, 0.2, 1.0);
                 sprite_renderer_draw_rect(renderer, ctx, sx + building.width, sy, 2, building.height, 0.1, 1.0, 0.2, 1.0);
+                if (building.has_rally) {
+                    const rx = state.worldToScreenX(building.rally_x);
+                    const ry = state.worldToScreenY(building.rally_y);
+                    sprite_renderer_draw_line(renderer, ctx, cx, cy, rx, ry, 2.0, 0.2, 0.95, 0.4, 0.7);
+                    sprite_renderer_draw_filled_circle(renderer, ctx, rx, ry, 6.0, 0.2, 0.95, 0.4, 0.9);
+                    sprite_renderer_draw_rect(renderer, ctx, rx - 1, ry - 18, 2, 18, 0.95, 0.95, 0.95, 0.95);
+                    sprite_renderer_draw_rect(renderer, ctx, rx + 1, ry - 18, 10, 7, 0.2, 0.95, 0.3, 0.95);
+                }
             }
         }
     }
@@ -1607,16 +1815,50 @@ fn renderUnits(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const Mai
         sprite_renderer_draw_rect(renderer, ctx, sx - half_size, sy - half_size, 2, unit.size, colors.r * 0.5, colors.g * 0.5, colors.b * 0.5, 1.0);
         sprite_renderer_draw_rect(renderer, ctx, sx + half_size - 2, sy - half_size, 2, unit.size, colors.r * 0.5, colors.g * 0.5, colors.b * 0.5, 1.0);
 
-        // Unit type detail
+        // Unit type detail with directional turret / rifle / rotors
+        const cos_a = @cos(unit.angle);
+        const sin_a = @sin(unit.angle);
         if (unit.unit_type == .Infantry) {
-            sprite_renderer_draw_rect(renderer, ctx, sx - 4, sy - 6, 8, 8, 0.9, 0.75, 0.6, 1.0);
-            sprite_renderer_draw_rect(renderer, ctx, sx - 5, sy + 2, 10, 8, colors.r * 0.8, colors.g * 0.8, colors.b * 0.8, 1.0);
+            sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy - 2, 5.5, 0.92, 0.78, 0.62, 1.0);
+            sprite_renderer_draw_line(renderer, ctx, sx, sy, sx + cos_a * 13.0, sy + sin_a * 13.0, 2.5, 0.18, 0.18, 0.2, 1.0);
         } else if (unit.unit_type == .Worker) {
-            sprite_renderer_draw_rect(renderer, ctx, sx - half_size * 0.5, sy - half_size * 0.5, unit.size * 0.5, unit.size * 0.5, 0.95, 0.8, 0.15, 1.0);
-            sprite_renderer_draw_rect(renderer, ctx, sx + half_size * 0.45, sy - half_size * 0.7, 5, unit.size * 0.7, 0.75, 0.75, 0.78, 1.0);
+            sprite_renderer_draw_rect(renderer, ctx, sx - half_size * 0.55, sy - half_size * 0.55, unit.size * 0.55, unit.size * 0.55, 0.95, 0.78, 0.15, 1.0);
+            // Bulldozer blade oriented forward
+            const bx = sx + cos_a * (half_size * 0.85);
+            const by = sy + sin_a * (half_size * 0.85);
+            sprite_renderer_draw_line(renderer, ctx, bx - sin_a * 9, by + cos_a * 9, bx + sin_a * 9, by - cos_a * 9, 4.5, 0.78, 0.78, 0.82, 1.0);
+        } else if (unit.unit_type == .Comanche) {
+            // Attack helicopter fuselage + spinning rotor blades
+            sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, half_size * 0.55, colors.r * 0.8, colors.g * 0.8, colors.b * 0.8, 1.0);
+            const rotor = @as(f32, @floatFromInt(state.frame_count)) * 0.45;
+            const rlen = half_size * 1.15;
+            sprite_renderer_draw_line(renderer, ctx, sx - @cos(rotor) * rlen, sy - @sin(rotor) * rlen, sx + @cos(rotor) * rlen, sy + @sin(rotor) * rlen, 2.5, 0.15, 0.15, 0.18, 0.85);
+            sprite_renderer_draw_line(renderer, ctx, sx + @sin(rotor) * rlen, sy - @cos(rotor) * rlen, sx - @sin(rotor) * rlen, sy + @cos(rotor) * rlen, 2.5, 0.15, 0.15, 0.18, 0.85);
         } else {
-            sprite_renderer_draw_rect(renderer, ctx, sx - half_size * 0.4, sy - half_size * 0.4, unit.size * 0.4, unit.size * 0.4, colors.r * 0.7, colors.g * 0.7, colors.b * 0.7, 1.0);
-            sprite_renderer_draw_rect(renderer, ctx, sx, sy - half_size * 0.2, half_size * 0.8, 4, 0.25, 0.25, 0.28, 1.0);
+            // Armored vehicle / tank turret + directional barrel
+            sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, half_size * 0.48, colors.r * 0.72, colors.g * 0.72, colors.b * 0.72, 1.0);
+            const barrel_len = half_size * 1.15;
+            const barrel_w: f32 = if (unit.unit_type == .Overlord or unit.unit_type == .Paladin) 5.0 else 3.5;
+            sprite_renderer_draw_line(renderer, ctx, sx, sy, sx + cos_a * barrel_len, sy + sin_a * barrel_len, barrel_w, 0.22, 0.22, 0.25, 1.0);
+            if (unit.unit_type == .Overlord) {
+                // Twin-barrel Overlord cannon!
+                const px_off = -sin_a * 4.5;
+                const py_off = cos_a * 4.5;
+                sprite_renderer_draw_line(renderer, ctx, sx + px_off, sy + py_off, sx + px_off + cos_a * barrel_len, sy + py_off + sin_a * barrel_len, 3.0, 0.18, 0.18, 0.2, 1.0);
+                sprite_renderer_draw_line(renderer, ctx, sx - px_off, sy - py_off, sx - px_off + cos_a * barrel_len, sy - py_off + sin_a * barrel_len, 3.0, 0.18, 0.18, 0.2, 1.0);
+            }
+        }
+
+        // Veterancy chevrons / stars (gold pips above health bar)
+        if (unit.veterancy > 0) {
+            var v: u8 = 0;
+            while (v < unit.veterancy) : (v += 1) {
+                const vx = sx - half_size + @as(f32, @floatFromInt(v)) * 7.0;
+                const vy = sy - half_size - 16.0;
+                const star_r: f32 = if (unit.veterancy >= 3) 1.0 else 0.95;
+                const star_g: f32 = if (unit.veterancy >= 3) 0.3 else 0.82;
+                sprite_renderer_draw_rect(renderer, ctx, vx, vy, 5, 5, star_r, star_g, 0.1, 1.0);
+            }
         }
 
         // Health bar
@@ -1631,6 +1873,49 @@ fn renderUnits(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const Mai
 }
 
 fn renderEffects(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
+    // Order markers (green shrinking ring for move, red pulsing ring for attack)
+    for (state.order_markers[0..state.order_marker_count]) |m| {
+        if (!m.is_active) continue;
+        const sx = state.worldToScreenX(m.x);
+        const sy = state.worldToScreenY(m.y);
+        const t = m.lifetime / m.max_lifetime;
+        const radius = 6.0 + 22.0 * t;
+        if (m.is_attack) {
+            sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, radius, 1.0, 0.2, 0.15, t);
+        } else {
+            sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, radius, 0.15, 1.0, 0.35, t);
+        }
+    }
+
+    // Flying projectiles (bullets, tank shells, rockets, lasers!)
+    for (state.combat_system.projectiles[0..state.combat_system.projectile_count]) |p| {
+        if (!p.is_active) continue;
+        if (state.fog_enabled and p.faction != state.game_state.player_faction) {
+            if (!state.fog_of_war.isVisible(p.x, p.y)) continue;
+        }
+        const sx = state.worldToScreenX(p.x);
+        const sy = state.worldToScreenY(p.y);
+        const psx = state.worldToScreenX(p.prev_x);
+        const psy = state.worldToScreenY(p.prev_y);
+        switch (p.kind) {
+            .Bullet => {
+                sprite_renderer_draw_line(renderer, ctx, psx, psy, sx, sy, 2.0, 1.0, 0.92, 0.45, 0.95);
+            },
+            .Shell => {
+                sprite_renderer_draw_line(renderer, ctx, psx, psy, sx, sy, 3.5, 1.0, 0.65, 0.15, 0.9);
+                sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, 3.5, 1.0, 0.85, 0.3, 1.0);
+            },
+            .Rocket => {
+                sprite_renderer_draw_line(renderer, ctx, psx, psy, sx, sy, 4.0, 0.85, 0.85, 0.85, 0.55);
+                sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, 4.2, 1.0, 0.4, 0.1, 1.0);
+            },
+            .Laser => {
+                sprite_renderer_draw_line(renderer, ctx, psx, psy, sx, sy, 3.5, 0.2, 0.85, 1.0, 0.95);
+                sprite_renderer_draw_line(renderer, ctx, psx, psy, sx, sy, 1.5, 0.9, 1.0, 1.0, 1.0);
+            },
+        }
+    }
+
     // Explosions
     for (state.explosions[0..state.explosion_count]) |exp| {
         if (exp.is_active) {
@@ -1638,6 +1923,7 @@ fn renderEffects(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
             const sy = state.worldToScreenY(exp.y);
             const alpha = exp.lifetime / exp.max_lifetime;
             sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, exp.radius * 0.65, 1.0, 0.65, 0.1, alpha * 0.75);
+            sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, exp.radius * 0.32, 1.0, 0.95, 0.6, alpha * 0.9);
             sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, exp.radius, 1.0, 0.45, 0.0, alpha);
         }
     }
@@ -1648,33 +1934,8 @@ fn renderEffects(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
             const sx = state.worldToScreenX(flash.x);
             const sy = state.worldToScreenY(flash.y);
             const alpha = flash.lifetime / 0.1;
-            sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, 8, 1.0, 0.9, 0.3, alpha);
-            sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, 4, 1.0, 1.0, 0.95, alpha);
-        }
-    }
-
-    // Attack tracer lines
-    for (state.game_state.unit_manager.units[0..state.game_state.unit_manager.count]) |unit| {
-        if (!unit.is_alive or unit.attack_timer <= 0.8) continue;
-        if (unit.target_unit) |target_idx| {
-            if (target_idx < state.game_state.unit_manager.count) {
-                const target = state.game_state.unit_manager.units[target_idx];
-                if (target.is_alive) {
-                    sprite_renderer_draw_line(
-                        renderer,
-                        ctx,
-                        state.worldToScreenX(unit.x),
-                        state.worldToScreenY(unit.y),
-                        state.worldToScreenX(target.x),
-                        state.worldToScreenY(target.y),
-                        2.0,
-                        1.0,
-                        0.65,
-                        0.15,
-                        0.85,
-                    );
-                }
-            }
+            sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, 7, 1.0, 0.9, 0.3, alpha);
+            sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, 3.5, 1.0, 1.0, 0.95, alpha);
         }
     }
 }

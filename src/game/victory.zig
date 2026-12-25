@@ -171,3 +171,18 @@ pub const VictoryChecker = struct {
         self.check_timer = 0;
     }
 };
+
+test "victory checker detects victory when enemy command centers are destroyed" {
+    var vc = VictoryChecker.init();
+    var bm = buildings.BuildingManager.init();
+    var um = units.UnitManager.init();
+    _ = bm.addBuilding(buildings.Building.create(100, 100, .CommandCenter, .USA));
+    const enemy_cc = bm.addBuilding(buildings.Building.create(800, 800, .CommandCenter, .China)).?;
+
+    vc.update(1.5, &bm, &um, .USA);
+    try std.testing.expectEqual(GameResult.InProgress, vc.result);
+
+    _ = bm.buildings[enemy_cc].takeDamage(9999);
+    vc.update(1.5, &bm, &um, .USA);
+    try std.testing.expectEqual(GameResult.Victory, vc.result);
+}

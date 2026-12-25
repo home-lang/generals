@@ -158,6 +158,11 @@ pub const GameState = struct {
     }
 
     pub fn queueProduction(self: *GameState, unit_type: types.UnitType, building_idx: usize) bool {
+        if (!self.unit_manager.hasCapacity()) return false;
+        const bld = self.building_manager.getBuilding(building_idx) orelse return false;
+        if (!bld.is_alive or bld.faction != self.player_faction) return false;
+        if (!bld.canProduce(unit_type)) return false;
+
         const cost = buildings.ProductionQueue.getCost(unit_type, self.player_faction);
         if (self.player_money < cost) return false;
 
@@ -168,13 +173,25 @@ pub const GameState = struct {
         return false;
     }
 
-    pub fn updateProduction(self: *GameState, dt: f32) void {
-        if (self.production_queue.update(dt)) |completed_type| {
-            // Spawn the unit at the building
-            if (self.building_manager.getBuilding(self.production_queue.building_idx)) |building| {
+    pub fn updateProduction(self: *GameState, dt: f32) ?struct { unit_idx: usize, unit_type: types.UnitType } {
+        // Low power halves production speed for USA/China (authentic C&C Generals!)
+        const pwr = self.building_manager.calculatePower(self.player_faction);
+        self.player_power = pwr.net;
+        const speed_mult: f32 = if (self.player_faction != .GLA and pwr.net < 0) 0.5 else 1.0;
+
+        if (self.production_queue.update(dt * speed_mult)) |completed| {
+            if (self.building_manager.getBuilding(completed.building_idx)) |building| {
+                if (!building.is_alive) return null;
                 const spawn = building.getSpawnPoint();
-                _ = self.unit_manager.addUnit(units.Unit.create(spawn.x, spawn.y, self.player_faction, completed_type));
+                var new_unit = units.Unit.create(spawn.x, spawn.y, self.player_faction, completed.unit_type);
+                if (building.has_rally and completed.unit_type != .Worker) {
+                    new_unit.attackMoveTo(building.rally_x, building.rally_y);
+                }
+                if (self.unit_manager.addUnit(new_unit)) |u_idx| {
+                    return .{ .unit_idx = u_idx, .unit_type = completed.unit_type };
+                }
             }
         }
+        return null;
     }
 };

@@ -1,6 +1,7 @@
 // Resource gathering system
 const std = @import("std");
 const types = @import("types.zig");
+const units = @import("units.zig");
 
 // Supply pile (resource deposit on the map)
 pub const SupplyPile = struct {
@@ -121,12 +122,12 @@ pub const WorkerData = struct {
     }
 };
 
-pub const MAX_WORKERS = 32;
+pub const MAX_WORKERS = 64;
 
 pub const WorkerManager = struct {
     // Maps unit index to worker data
     worker_data: [MAX_WORKERS]WorkerData,
-    unit_to_worker: [64]?usize, // Maps unit index to worker data index (64 = MAX_UNITS)
+    unit_to_worker: [units.MAX_UNITS]?usize,
     count: usize,
 
     pub fn init() WorkerManager {
@@ -142,8 +143,12 @@ pub const WorkerManager = struct {
     }
 
     pub fn registerWorker(self: *WorkerManager, unit_idx: usize) ?usize {
+        if (unit_idx >= units.MAX_UNITS) return null;
+        if (self.unit_to_worker[unit_idx]) |existing| {
+            self.worker_data[existing] = WorkerData.init();
+            return existing;
+        }
         if (self.count >= MAX_WORKERS) return null;
-        if (unit_idx >= 64) return null;
 
         const worker_idx = self.count;
         self.worker_data[worker_idx] = WorkerData.init();
@@ -153,7 +158,7 @@ pub const WorkerManager = struct {
     }
 
     pub fn getWorkerData(self: *WorkerManager, unit_idx: usize) ?*WorkerData {
-        if (unit_idx >= 64) return null;
+        if (unit_idx >= units.MAX_UNITS) return null;
         if (self.unit_to_worker[unit_idx]) |worker_idx| {
             return &self.worker_data[worker_idx];
         }
@@ -161,7 +166,7 @@ pub const WorkerManager = struct {
     }
 
     pub fn isWorker(self: *const WorkerManager, unit_idx: usize) bool {
-        if (unit_idx >= 64) return false;
+        if (unit_idx >= units.MAX_UNITS) return false;
         return self.unit_to_worker[unit_idx] != null;
     }
 };

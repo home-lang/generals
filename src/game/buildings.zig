@@ -12,75 +12,125 @@ pub const Building = struct {
     faction: types.Faction,
     health: f32,
     max_health: f32,
+    is_alive: bool,
+    is_repairing: bool,
+    has_rally: bool,
+    rally_x: f32,
+    rally_y: f32,
+    turret_angle: f32,
+    attack_timer: f32,
 
     pub fn create(x: f32, y: f32, building_type: types.BuildingType, faction: types.Faction) Building {
-        const size = getBuildingSize(building_type);
-        const health = getBuildingHealth(building_type);
+        const stats = types.getBuildingStats(building_type);
+        const clamped_x = std.math.clamp(x, 10.0, types.WORLD_WIDTH - stats.width - 10.0);
+        const clamped_y = std.math.clamp(y, 10.0, types.WORLD_HEIGHT - stats.height - 10.0);
         return Building{
-            .x = x,
-            .y = y,
-            .width = size.width,
-            .height = size.height,
+            .x = clamped_x,
+            .y = clamped_y,
+            .width = stats.width,
+            .height = stats.height,
             .building_type = building_type,
             .faction = faction,
-            .health = health,
-            .max_health = health,
+            .health = stats.health,
+            .max_health = stats.health,
+            .is_alive = true,
+            .is_repairing = false,
+            .has_rally = false,
+            .rally_x = clamped_x + stats.width + 35.0,
+            .rally_y = clamped_y + stats.height * 0.5,
+            .turret_angle = 0.0,
+            .attack_timer = 0.0,
         };
     }
 
+    pub fn centerX(self: *const Building) f32 {
+        return self.x + self.width * 0.5;
+    }
+
+    pub fn centerY(self: *const Building) f32 {
+        return self.y + self.height * 0.5;
+    }
+
+    pub fn distanceToPoint(self: *const Building, px: f32, py: f32) f32 {
+        // Distance from point to closest point on building rectangle
+        const cx = std.math.clamp(px, self.x, self.x + self.width);
+        const cy = std.math.clamp(py, self.y, self.y + self.height);
+        const dx = px - cx;
+        const dy = py - cy;
+        return @sqrt(dx * dx + dy * dy);
+    }
+
+    pub fn takeDamage(self: *Building, dmg: f32) bool {
+        if (!self.is_alive) return false;
+        self.health -= dmg;
+        if (self.health <= 0) {
+            self.health = 0;
+            self.is_alive = false;
+            self.is_repairing = false;
+            return true; // destroyed
+        }
+        return false;
+    }
+
+    pub fn setRallyPoint(self: *Building, wx: f32, wy: f32) void {
+        self.has_rally = true;
+        self.rally_x = std.math.clamp(wx, 20.0, types.WORLD_WIDTH - 20.0);
+        self.rally_y = std.math.clamp(wy, 20.0, types.WORLD_HEIGHT - 20.0);
+    }
+
+    pub fn sellValue(self: *const Building) i32 {
+        const stats = types.getBuildingStats(self.building_type);
+        const hp_ratio = if (self.max_health > 0) self.health / self.max_health else 0.0;
+        return @intFromFloat(@as(f32, @floatFromInt(stats.cost)) * 0.5 * @max(0.25, hp_ratio));
+    }
+
     pub fn canProduce(self: *const Building, unit_type: types.UnitType) bool {
+        if (!self.is_alive) return false;
         return switch (self.building_type) {
-            .Barracks => unit_type == .Infantry,
+            .CommandCenter => unit_type == .Worker,
+            .Barracks => unit_type == .Infantry or unit_type == .Worker,
             .WarFactory => unit_type == .Crusader or unit_type == .Paladin or
+                unit_type == .Humvee or unit_type == .Comanche or
                 unit_type == .Battlemaster or unit_type == .Overlord or
-                unit_type == .Technical or unit_type == .Scorpion,
+                unit_type == .Technical or unit_type == .Scorpion or
+                unit_type == .QuadCannon,
             else => false,
         };
     }
 
     pub fn getSpawnPoint(self: *const Building) struct { x: f32, y: f32 } {
+        const sx = if (self.x + self.width + 26.0 < types.WORLD_WIDTH - 24.0)
+            self.x + self.width + 26.0
+        else
+            self.x - 26.0;
         return .{
-            .x = self.x + self.width + 20,
-            .y = self.y + self.height / 2,
+            .x = std.math.clamp(sx, 24.0, types.WORLD_WIDTH - 24.0),
+            .y = std.math.clamp(self.y + self.height * 0.5, 24.0, types.WORLD_HEIGHT - 24.0),
         };
     }
 };
 
-const BuildingSize = struct { width: f32, height: f32 };
-
-fn getBuildingSize(building_type: types.BuildingType) BuildingSize {
-    return switch (building_type) {
-        .CommandCenter => .{ .width = 90, .height = 90 },
-        .Barracks => .{ .width = 60, .height = 60 },
-        .WarFactory => .{ .width = 70, .height = 70 },
-        .SupplyCenter => .{ .width = 60, .height = 60 },
-        .PowerPlant => .{ .width = 50, .height = 50 },
-    };
-}
-
-fn getBuildingHealth(building_type: types.BuildingType) f32 {
-    return switch (building_type) {
-        .CommandCenter => 2000,
-        .Barracks => 500,
-        .WarFactory => 800,
-        .SupplyCenter => 600,
-        .PowerPlant => 400,
-    };
-}
-
-// Production queue item
+// Production queue item (tracks its own source building!)
 pub const ProductionItem = struct {
     unit_type: types.UnitType,
+    building_idx: usize,
     progress: f32, // 0.0 to 1.0
     build_time: f32,
     cost: i32,
 };
 
+pub const CompletedProduction = struct {
+    unit_type: types.UnitType,
+    building_idx: usize,
+};
+
+pub const MAX_QUEUE_ITEMS = 8;
+
 // Production queue
 pub const ProductionQueue = struct {
-    items: [5]ProductionItem,
+    items: [MAX_QUEUE_ITEMS]ProductionItem,
     count: usize,
-    building_idx: usize,
+    building_idx: usize, // Legacy alias to front item's building_idx
 
     pub fn init() ProductionQueue {
         return ProductionQueue{
@@ -91,29 +141,33 @@ pub const ProductionQueue = struct {
     }
 
     pub fn queueUnit(self: *ProductionQueue, unit_type: types.UnitType, faction: types.Faction, building_idx: usize) bool {
-        if (self.count >= 5) return false;
+        if (self.count >= MAX_QUEUE_ITEMS) return false;
 
         const stats = types.getUnitStats(unit_type, faction);
         self.items[self.count] = ProductionItem{
             .unit_type = unit_type,
+            .building_idx = building_idx,
             .progress = 0.0,
             .build_time = stats.build_time,
             .cost = stats.cost,
         };
         self.count += 1;
-        self.building_idx = building_idx;
+        self.building_idx = self.items[0].building_idx;
         return true;
     }
 
-    pub fn update(self: *ProductionQueue, dt: f32) ?types.UnitType {
+    pub fn update(self: *ProductionQueue, dt: f32) ?CompletedProduction {
         if (self.count == 0) return null;
 
         self.items[0].progress += dt / self.items[0].build_time;
+        self.building_idx = self.items[0].building_idx;
 
         if (self.items[0].progress >= 1.0) {
-            const completed_type = self.items[0].unit_type;
+            const completed = CompletedProduction{
+                .unit_type = self.items[0].unit_type,
+                .building_idx = self.items[0].building_idx,
+            };
 
-            // Shift queue
             if (self.count > 1) {
                 var i: usize = 0;
                 while (i < self.count - 1) : (i += 1) {
@@ -121,10 +175,33 @@ pub const ProductionQueue = struct {
                 }
             }
             self.count -= 1;
+            self.building_idx = if (self.count > 0) self.items[0].building_idx else 0;
 
-            return completed_type;
+            return completed;
         }
         return null;
+    }
+
+    pub fn cancelLast(self: *ProductionQueue) ?i32 {
+        if (self.count == 0) return null;
+        self.count -= 1;
+        return self.items[self.count].cost;
+    }
+
+    pub fn cancelForBuilding(self: *ProductionQueue, bld_idx: usize) i32 {
+        var refund: i32 = 0;
+        var write: usize = 0;
+        for (0..self.count) |read| {
+            if (self.items[read].building_idx == bld_idx) {
+                refund += self.items[read].cost;
+            } else {
+                self.items[write] = self.items[read];
+                write += 1;
+            }
+        }
+        self.count = write;
+        self.building_idx = if (self.count > 0) self.items[0].building_idx else 0;
+        return refund;
     }
 
     pub fn getProgress(self: *const ProductionQueue) f32 {
@@ -137,7 +214,7 @@ pub const ProductionQueue = struct {
     }
 };
 
-pub const MAX_BUILDINGS = 32;
+pub const MAX_BUILDINGS = 64;
 
 pub const BuildingManager = struct {
     buildings: [MAX_BUILDINGS]Building,
@@ -151,10 +228,18 @@ pub const BuildingManager = struct {
     }
 
     pub fn addBuilding(self: *BuildingManager, building: Building) ?usize {
-        if (self.count >= MAX_BUILDINGS) return null;
-        self.buildings[self.count] = building;
-        self.count += 1;
-        return self.count - 1;
+        if (self.count < MAX_BUILDINGS) {
+            self.buildings[self.count] = building;
+            self.count += 1;
+            return self.count - 1;
+        }
+        for (0..self.count) |i| {
+            if (!self.buildings[i].is_alive) {
+                self.buildings[i] = building;
+                return i;
+            }
+        }
+        return null;
     }
 
     pub fn getBuilding(self: *BuildingManager, idx: usize) ?*Building {
@@ -170,4 +255,57 @@ pub const BuildingManager = struct {
     pub fn getBuildings(self: *BuildingManager) []Building {
         return self.buildings[0..self.count];
     }
+
+    pub fn calculatePower(self: *const BuildingManager, faction: types.Faction) struct { produced: i32, consumed: i32, net: i32 } {
+        var produced: i32 = 0;
+        var consumed: i32 = 0;
+        for (self.buildings[0..self.count]) |b| {
+            if (!b.is_alive or b.faction != faction) continue;
+            const p = types.getBuildingStats(b.building_type).power;
+            if (p >= 0) {
+                produced += p;
+            } else {
+                consumed += -p;
+            }
+        }
+        return .{ .produced = produced, .consumed = consumed, .net = produced - consumed };
+    }
+
+    pub fn overlapsRect(self: *const BuildingManager, x: f32, y: f32, w: f32, h: f32, pad: f32) bool {
+        for (self.buildings[0..self.count]) |b| {
+            if (!b.is_alive) continue;
+            if (x - pad < b.x + b.width and x + w + pad > b.x and
+                y - pad < b.y + b.height and y + h + pad > b.y)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 };
+
+test "production queue preserves per-building indices and cancels cleanly" {
+    var q = ProductionQueue.init();
+    try std.testing.expect(q.queueUnit(.Infantry, .USA, 1));
+    try std.testing.expect(q.queueUnit(.Crusader, .USA, 2));
+    const done1 = q.update(5.0);
+    try std.testing.expect(done1 != null);
+    try std.testing.expectEqual(@as(usize, 1), done1.?.building_idx);
+    try std.testing.expectEqual(types.UnitType.Infantry, done1.?.unit_type);
+    const refund = q.cancelForBuilding(2);
+    try std.testing.expectEqual(@as(i32, 800), refund);
+    try std.testing.expectEqual(@as(usize, 0), q.count);
+}
+
+test "building power calculation reflects alive structures" {
+    var bm = BuildingManager.init();
+    _ = bm.addBuilding(Building.create(100, 100, .PowerPlant, .USA));
+    const idx = bm.addBuilding(Building.create(200, 100, .WarFactory, .USA)).?;
+    const p1 = bm.calculatePower(.USA);
+    try std.testing.expectEqual(@as(i32, 10), p1.produced);
+    try std.testing.expectEqual(@as(i32, 3), p1.consumed);
+    try std.testing.expectEqual(@as(i32, 7), p1.net);
+    try std.testing.expect(bm.buildings[idx].takeDamage(9999));
+    const p2 = bm.calculatePower(.USA);
+    try std.testing.expectEqual(@as(i32, 10), p2.net);
+}

@@ -7,6 +7,7 @@ pub const Unit = struct {
     y: f32,
     target_x: f32,
     target_y: f32,
+    angle: f32,
     speed: f32,
     size: f32,
     selected: bool,
@@ -15,19 +16,33 @@ pub const Unit = struct {
     health: f32,
     max_health: f32,
     damage: f32,
+    base_damage: f32,
     attack_range: f32,
+    vision_range: f32,
     attack_cooldown: f32,
     attack_timer: f32,
     target_unit: ?usize,
+    target_building: ?usize,
+    forced_target_unit: ?usize,
+    forced_target_building: ?usize,
+    attack_move: bool,
+    attack_move_x: f32,
+    attack_move_y: f32,
+    kills: u16,
+    veterancy: u8, // 0=Recruit, 1=Veteran, 2=Elite, 3=Heroic
+    is_aircraft: bool,
     is_alive: bool,
 
     pub fn create(x: f32, y: f32, faction: types.Faction, unit_type: types.UnitType) Unit {
         const stats = types.getUnitStats(unit_type, faction);
+        const clamped_x = std.math.clamp(x, 20.0, types.WORLD_WIDTH - 20.0);
+        const clamped_y = std.math.clamp(y, 20.0, types.WORLD_HEIGHT - 20.0);
         return Unit{
-            .x = x,
-            .y = y,
-            .target_x = x,
-            .target_y = y,
+            .x = clamped_x,
+            .y = clamped_y,
+            .target_x = clamped_x,
+            .target_y = clamped_y,
+            .angle = 0.0,
             .speed = stats.speed,
             .size = stats.size,
             .selected = false,
@@ -36,32 +51,21 @@ pub const Unit = struct {
             .health = stats.health,
             .max_health = stats.health,
             .damage = stats.damage,
+            .base_damage = stats.damage,
             .attack_range = stats.range,
-            .attack_cooldown = 1.0,
+            .vision_range = stats.vision,
+            .attack_cooldown = stats.cooldown,
             .attack_timer = 0,
             .target_unit = null,
-            .is_alive = true,
-        };
-    }
-
-    pub fn createWithStats(x: f32, y: f32, speed: f32, size: f32, faction: types.Faction, unit_type: types.UnitType, health: f32, damage: f32, range: f32) Unit {
-        return Unit{
-            .x = x,
-            .y = y,
-            .target_x = x,
-            .target_y = y,
-            .speed = speed,
-            .size = size,
-            .selected = false,
-            .faction = faction,
-            .unit_type = unit_type,
-            .health = health,
-            .max_health = health,
-            .damage = damage,
-            .attack_range = range,
-            .attack_cooldown = 1.0,
-            .attack_timer = 0,
-            .target_unit = null,
+            .target_building = null,
+            .forced_target_unit = null,
+            .forced_target_building = null,
+            .attack_move = false,
+            .attack_move_x = clamped_x,
+            .attack_move_y = clamped_y,
+            .kills = 0,
+            .veterancy = 0,
+            .is_aircraft = stats.is_aircraft,
             .is_alive = true,
         };
     }
@@ -74,7 +78,9 @@ pub const Unit = struct {
         const dy = self.target_y - self.y;
         const dist = @sqrt(dx * dx + dy * dy);
 
-        if (dist > 2.0) {
+        if (dist > 2.5) {
+            const desired_angle = std.math.atan2(dy, dx);
+            self.angle = lerpAngle(self.angle, desired_angle, @min(1.0, dt * 10.0));
             const move_dist = self.speed * dt;
             if (move_dist >= dist) {
                 self.x = self.target_x;
@@ -83,31 +89,116 @@ pub const Unit = struct {
                 self.x += (dx / dist) * move_dist;
                 self.y += (dy / dist) * move_dist;
             }
+        } else if (self.attack_move) {
+            const adx = self.attack_move_x - self.x;
+            const ady = self.attack_move_y - self.y;
+            if (adx * adx + ady * ady < 600.0) {
+                self.attack_move = false;
+            }
         }
+
+        // Clamp inside world bounds
+        const margin = self.size * 0.5 + 6.0;
+        self.x = std.math.clamp(self.x, margin, types.WORLD_WIDTH - margin);
+        self.y = std.math.clamp(self.y, margin, types.WORLD_HEIGHT - margin);
 
         // Update attack timer
         if (self.attack_timer > 0) {
-            self.attack_timer -= dt;
+            self.attack_timer = @max(0.0, self.attack_timer - dt);
+        }
+
+        // Elite / Heroic passive self-repair
+        if (self.veterancy >= 2 and self.health < self.max_health) {
+            const regen_rate: f32 = if (self.veterancy >= 3) 8.0 else 3.0;
+            self.health = @min(self.max_health, self.health + regen_rate * dt);
         }
     }
 
     pub fn moveTo(self: *Unit, x: f32, y: f32) void {
-        self.target_x = x;
-        self.target_y = y;
+        const margin = self.size * 0.5 + 8.0;
+        self.target_x = std.math.clamp(x, margin, types.WORLD_WIDTH - margin);
+        self.target_y = std.math.clamp(y, margin, types.WORLD_HEIGHT - margin);
+        self.forced_target_unit = null;
+        self.forced_target_building = null;
+        self.attack_move = false;
     }
 
-    pub fn takeDamage(self: *Unit, damage: f32) bool {
-        self.health -= damage;
+    pub fn attackMoveTo(self: *Unit, x: f32, y: f32) void {
+        const margin = self.size * 0.5 + 8.0;
+        const cx = std.math.clamp(x, margin, types.WORLD_WIDTH - margin);
+        const cy = std.math.clamp(y, margin, types.WORLD_HEIGHT - margin);
+        self.target_x = cx;
+        self.target_y = cy;
+        self.attack_move = true;
+        self.attack_move_x = cx;
+        self.attack_move_y = cy;
+        self.forced_target_unit = null;
+        self.forced_target_building = null;
+    }
+
+    pub fn setForcedTargetUnit(self: *Unit, idx: usize) void {
+        self.forced_target_unit = idx;
+        self.forced_target_building = null;
+        self.attack_move = false;
+    }
+
+    pub fn setForcedTargetBuilding(self: *Unit, idx: usize) void {
+        self.forced_target_building = idx;
+        self.forced_target_unit = null;
+        self.attack_move = false;
+    }
+
+    pub fn stop(self: *Unit) void {
+        self.target_x = self.x;
+        self.target_y = self.y;
+        self.forced_target_unit = null;
+        self.forced_target_building = null;
+        self.attack_move = false;
+    }
+
+    pub fn isIdle(self: *const Unit) bool {
+        const dx = self.target_x - self.x;
+        const dy = self.target_y - self.y;
+        return (dx * dx + dy * dy) < 64.0;
+    }
+
+    pub fn facePoint(self: *Unit, tx: f32, ty: f32) void {
+        self.angle = std.math.atan2(ty - self.y, tx - self.x);
+    }
+
+    pub fn takeDamage(self: *Unit, dmg: f32) bool {
+        if (!self.is_alive) return false;
+        self.health -= dmg;
         if (self.health <= 0) {
             self.health = 0;
             self.is_alive = false;
+            self.selected = false;
             return true; // died
         }
         return false;
     }
 
+    pub fn addKill(self: *Unit) bool {
+        self.kills += 1;
+        const new_vet: u8 = if (self.kills >= 8) 3 else if (self.kills >= 4) 2 else if (self.kills >= 2) 1 else 0;
+        if (new_vet > self.veterancy) {
+            self.veterancy = new_vet;
+            const dmg_mult: f32 = switch (new_vet) {
+                1 => 1.20,
+                2 => 1.40,
+                3 => 1.65,
+                else => 1.0,
+            };
+            self.damage = self.base_damage * dmg_mult;
+            // Promotion heal bonus
+            self.health = @min(self.max_health, self.health + self.max_health * 0.25);
+            return true; // promoted!
+        }
+        return false;
+    }
+
     pub fn canAttack(self: *const Unit) bool {
-        return self.is_alive and self.attack_timer <= 0;
+        return self.is_alive and self.damage > 0 and self.attack_timer <= 0;
     }
 
     pub fn distanceTo(self: *const Unit, other: *const Unit) f32 {
@@ -116,17 +207,39 @@ pub const Unit = struct {
         return @sqrt(dx * dx + dy * dy);
     }
 
+    pub fn distanceToPoint(self: *const Unit, px: f32, py: f32) f32 {
+        const dx = px - self.x;
+        const dy = py - self.y;
+        return @sqrt(dx * dx + dy * dy);
+    }
+
     pub fn isEnemy(self: *const Unit, other: *const Unit) bool {
         return self.faction != other.faction;
     }
 
     pub fn attack(self: *Unit, target_idx: usize) void {
-        self.attack_timer = self.attack_cooldown;
+        const cd_mult: f32 = if (self.veterancy >= 3) 0.78 else if (self.veterancy >= 1) 0.90 else 1.0;
+        self.attack_timer = self.attack_cooldown * cd_mult;
         self.target_unit = target_idx;
+        self.target_building = null;
+    }
+
+    pub fn attackBuilding(self: *Unit, bld_idx: usize) void {
+        const cd_mult: f32 = if (self.veterancy >= 3) 0.78 else if (self.veterancy >= 1) 0.90 else 1.0;
+        self.attack_timer = self.attack_cooldown * cd_mult;
+        self.target_building = bld_idx;
+        self.target_unit = null;
     }
 };
 
-pub const MAX_UNITS = 64;
+fn lerpAngle(a: f32, b: f32, t: f32) f32 {
+    const two_pi: f32 = std.math.pi * 2.0;
+    var diff = @mod(b - a + std.math.pi, two_pi) - std.math.pi;
+    if (diff < -std.math.pi) diff += two_pi;
+    return a + diff * t;
+}
+
+pub const MAX_UNITS = 256;
 
 pub const UnitManager = struct {
     units: [MAX_UNITS]Unit,
@@ -140,10 +253,27 @@ pub const UnitManager = struct {
     }
 
     pub fn addUnit(self: *UnitManager, unit: Unit) ?usize {
-        if (self.count >= MAX_UNITS) return null;
-        self.units[self.count] = unit;
-        self.count += 1;
-        return self.count - 1;
+        if (self.count < MAX_UNITS) {
+            self.units[self.count] = unit;
+            self.count += 1;
+            return self.count - 1;
+        }
+        // Reuse a dead slot if array reached capacity
+        for (0..self.count) |i| {
+            if (!self.units[i].is_alive) {
+                self.units[i] = unit;
+                return i;
+            }
+        }
+        return null;
+    }
+
+    pub fn hasCapacity(self: *const UnitManager) bool {
+        if (self.count < MAX_UNITS) return true;
+        for (self.units[0..self.count]) |u| {
+            if (!u.is_alive) return true;
+        }
+        return false;
     }
 
     pub fn getUnit(self: *UnitManager, idx: usize) ?*Unit {
@@ -167,4 +297,80 @@ pub const UnitManager = struct {
         }
         return alive;
     }
+
+    pub fn aliveCountForFaction(self: *const UnitManager, faction: types.Faction) usize {
+        var alive: usize = 0;
+        for (self.units[0..self.count]) |unit| {
+            if (unit.is_alive and unit.faction == faction) alive += 1;
+        }
+        return alive;
+    }
+
+    /// Soft separation force so units don't stack into a single overlapping blob
+    pub fn resolveSeparation(self: *UnitManager, dt: f32) void {
+        const push_strength: f32 = 95.0;
+        const n = self.count;
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            var unit_a = &self.units[i];
+            if (!unit_a.is_alive) continue;
+
+            var j: usize = i + 1;
+            while (j < n) : (j += 1) {
+                var unit_b = &self.units[j];
+                if (!unit_b.is_alive) continue;
+                // Aircraft fly over ground units
+                if (unit_a.is_aircraft != unit_b.is_aircraft) continue;
+
+                const min_dist = (unit_a.size + unit_b.size) * 0.52;
+                const dx = unit_b.x - unit_a.x;
+                const dy = unit_b.y - unit_a.y;
+                const dist_sq = dx * dx + dy * dy;
+
+                if (dist_sq < min_dist * min_dist) {
+                    const dist = @sqrt(dist_sq);
+                    var nx: f32 = 1.0;
+                    var ny: f32 = 0.0;
+                    if (dist > 0.01) {
+                        nx = dx / dist;
+                        ny = dy / dist;
+                    } else {
+                        // Deterministic tie-breaker when perfectly overlapping
+                        const ang = @as(f32, @floatFromInt((i * 7 + j * 13) % 360)) * (std.math.pi / 180.0);
+                        nx = @cos(ang);
+                        ny = @sin(ang);
+                    }
+                    const overlap = (min_dist - dist) / min_dist;
+                    const push = overlap * push_strength * dt;
+                    unit_a.x = std.math.clamp(unit_a.x - nx * push, 20.0, types.WORLD_WIDTH - 20.0);
+                    unit_a.y = std.math.clamp(unit_a.y - ny * push, 20.0, types.WORLD_HEIGHT - 20.0);
+                    unit_b.x = std.math.clamp(unit_b.x + nx * push, 20.0, types.WORLD_WIDTH - 20.0);
+                    unit_b.y = std.math.clamp(unit_b.y + ny * push, 20.0, types.WORLD_HEIGHT - 20.0);
+                }
+            }
+        }
+    }
 };
+
+test "unit movement clamps inside world and veterancy boosts damage" {
+    var u = Unit.create(100, 100, .USA, .Crusader);
+    const initial_dmg = u.damage;
+    u.moveTo(-500, 9999);
+    try std.testing.expect(u.target_x >= 20.0);
+    try std.testing.expect(u.target_y <= types.WORLD_HEIGHT - 20.0);
+
+    _ = u.addKill();
+    try std.testing.expectEqual(@as(u8, 0), u.veterancy);
+    try std.testing.expect(u.addKill()); // 2nd kill -> Veteran
+    try std.testing.expectEqual(@as(u8, 1), u.veterancy);
+    try std.testing.expect(u.damage > initial_dmg);
+}
+
+test "unit separation pushes overlapping units apart" {
+    var mgr = UnitManager.init();
+    _ = mgr.addUnit(Unit.create(200, 200, .USA, .Infantry));
+    _ = mgr.addUnit(Unit.create(200, 200, .USA, .Infantry));
+    mgr.resolveSeparation(0.1);
+    const d = mgr.units[0].distanceTo(&mgr.units[1]);
+    try std.testing.expect(d > 1.0);
+}

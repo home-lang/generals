@@ -31,10 +31,15 @@ pub const Building = buildings.Building;
 pub const BuildingManager = buildings.BuildingManager;
 pub const ProductionQueue = buildings.ProductionQueue;
 pub const ProductionItem = buildings.ProductionItem;
+pub const CompletedProduction = buildings.CompletedProduction;
 pub const MAX_BUILDINGS = buildings.MAX_BUILDINGS;
 
 pub const GameState = state.GameState;
 pub const CombatSystem = combat.CombatSystem;
+pub const Projectile = combat.Projectile;
+pub const ProjectileKind = types.ProjectileKind;
+pub const CombatEvent = combat.CombatEvent;
+pub const CombatEventKind = combat.CombatEventKind;
 
 pub const FogOfWar = fog.FogOfWar;
 pub const FogState = fog.FogState;
