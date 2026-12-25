@@ -63,6 +63,10 @@ const MacOSWindow = extern struct {
     key_k_pressed: bool,
     key_i_pressed: bool,
     key_t_pressed: bool,
+    key_f1_pressed: bool,
+    key_f2_pressed: bool,
+    key_f3_pressed: bool,
+    key_f4_pressed: bool,
     key_plus_pressed: bool,
     key_minus_pressed: bool,
     key_lbracket_pressed: bool,
@@ -885,6 +889,28 @@ const MainState = struct {
         if (sx < -250 or sx > self.viewport_w + 250 or sy < -250 or sy > self.viewport_h + 250) return;
         self.shake_intensity = @max(self.shake_intensity, intensity);
         self.shake_timer = @max(self.shake_timer, duration);
+    }
+
+    pub fn selectBuildingByType(self: *MainState, btype: game.BuildingType) void {
+        const total = self.game_state.building_manager.count;
+        if (total == 0) return;
+        const cur = self.game_state.selected_building_index;
+        const start: usize = if (cur) |c| (c + 1) % total else 0;
+        var off: usize = 0;
+        while (off < total) : (off += 1) {
+            const idx = (start + off) % total;
+            const b = &self.game_state.building_manager.buildings[idx];
+            if (b.is_alive and b.faction == self.game_state.player_faction and b.building_type == btype) {
+                const already_selected = cur != null and cur.? == idx;
+                self.clearMultiSelection();
+                self.game_state.clearSelection();
+                self.game_state.selectBuilding(idx);
+                if (already_selected) {
+                    self.game_state.centerCameraOn(b.centerX(), b.centerY(), self.viewport_w, self.viewport_h);
+                }
+                return;
+            }
+        }
     }
 
     pub fn centerOnCommandCenter(self: *MainState) void {
@@ -1804,6 +1830,12 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
         state.attack_move_mode = false;
         return;
     }
+
+    // Quick-select production buildings without moving camera (press again to center!): F1=HQ, F2=BKS, F3=WARFAC, F4=SUPPLY
+    if (window.key_f1_pressed) state.selectBuildingByType(.CommandCenter);
+    if (window.key_f2_pressed) state.selectBuildingByType(.Barracks);
+    if (window.key_f3_pressed) state.selectBuildingByType(.WarFactory);
+    if (window.key_f4_pressed) state.selectBuildingByType(.SupplyCenter);
 
     // Tab: cycle to an idle worker or production building
     if (window.key_tab_pressed) {
@@ -5322,6 +5354,20 @@ fn renderMinimap(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
         const colors = getFactionColors(unit.faction);
         const dot_size: f32 = if (unit.selected) 4.5 else 3.0;
         sprite_renderer_draw_rect(renderer, ctx, ux - dot_size / 2, uy - dot_size / 2, dot_size, dot_size, @min(1.0, colors.r + 0.15), @min(1.0, colors.g + 0.15), @min(1.0, colors.b + 0.15), 1.0);
+    }
+
+    // Selected production building rally point on minimap!
+    if (state.game_state.selected_building_index) |sel_b| {
+        if (state.game_state.building_manager.getBuildingConst(sel_b)) |bld| {
+            if (bld.is_alive and bld.has_rally and bld.faction == state.game_state.player_faction) {
+                const bx_m = mx + 5 + bld.centerX() * scale_x;
+                const by_m = my + 5 + bld.centerY() * scale_y;
+                const rx_m = mx + 5 + bld.rally_x * scale_x;
+                const ry_m = my + 5 + bld.rally_y * scale_y;
+                sprite_renderer_draw_line(renderer, ctx, bx_m, by_m, rx_m, ry_m, 1.4, 0.2, 0.98, 0.45, 0.8);
+                sprite_renderer_draw_rect(renderer, ctx, rx_m - 2.5, ry_m - 2.5, 5, 5, 0.2, 1.0, 0.45, 0.95);
+            }
+        }
     }
 
     // White camera viewport rectangle on minimap
