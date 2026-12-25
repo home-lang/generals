@@ -920,28 +920,36 @@ const MainState = struct {
     }
 
     pub fn focusFireUnit(self: *MainState, enemy_idx: usize) void {
+        const enemy_opt = self.game_state.unit_manager.getUnitConst(enemy_idx);
         for (self.selected_units[0..self.selected_unit_count]) |idx| {
             if (self.game_state.unit_manager.getUnit(idx)) |unit| {
                 if (unit.is_alive and unit.unit_type != .Worker) {
+                    if (enemy_opt) |enemy| {
+                        unit.moveToPath(&self.nav_grid, enemy.x, enemy.y, false);
+                    }
                     unit.setForcedTargetUnit(enemy_idx);
                 }
             }
         }
-        if (self.game_state.unit_manager.getUnitConst(enemy_idx)) |enemy| {
+        if (enemy_opt) |enemy| {
             self.addOrderMarker(enemy.x, enemy.y, true);
         }
         playAudioCue(.UnitAttack, self.game_state.player_faction);
     }
 
     pub fn focusFireBuilding(self: *MainState, bld_idx: usize) void {
+        const bld_opt = self.game_state.building_manager.getBuildingConst(bld_idx);
         for (self.selected_units[0..self.selected_unit_count]) |idx| {
             if (self.game_state.unit_manager.getUnit(idx)) |unit| {
                 if (unit.is_alive and unit.unit_type != .Worker) {
+                    if (bld_opt) |bld| {
+                        unit.moveToPath(&self.nav_grid, bld.centerX(), bld.centerY(), false);
+                    }
                     unit.setForcedTargetBuilding(bld_idx);
                 }
             }
         }
-        if (self.game_state.building_manager.getBuildingConst(bld_idx)) |bld| {
+        if (bld_opt) |bld| {
             self.addOrderMarker(bld.centerX(), bld.centerY(), true);
         }
         playAudioCue(.UnitAttack, self.game_state.player_faction);
@@ -1023,7 +1031,7 @@ const MainState = struct {
         }
         if (best_idx) |w_idx| {
             if (self.game_state.unit_manager.getUnit(w_idx)) |worker_u| {
-                worker_u.moveTo(site_x, site_y);
+                worker_u.moveToPath(&self.nav_grid, site_x, site_y, false);
                 if (self.worker_manager.getWorkerData(w_idx)) |wd| {
                     wd.assignBuildSite(site_x, site_y);
                 }
@@ -1702,7 +1710,7 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                                 if (u.is_alive and u.unit_type == .Worker) {
                                     if (state.worker_manager.getWorkerData(u_idx)) |wd| {
                                         wd.assignBuildSite(site.centerX(), site.centerY());
-                                        u.moveTo(site.centerX(), site.centerY());
+                                        u.moveToPath(&state.nav_grid, site.centerX(), site.centerY(), false);
                                         assigned_builder = true;
                                     }
                                 }
@@ -1906,10 +1914,14 @@ fn updateGame(state: *MainState, dt: f32) void {
     // Combat system (units vs units, units vs buildings, defense turrets, projectiles)
     processCombat(state, dt);
 
-    // Update production (player) & auto-register spawned workers!
+    // Update production (player) & auto-register spawned workers + A* rally pathing!
     if (state.game_state.updateProduction(dt)) |spawned| {
         if (spawned.unit_type == .Worker) {
             _ = state.worker_manager.registerWorker(spawned.unit_idx);
+        } else if (state.game_state.unit_manager.getUnit(spawned.unit_idx)) |u| {
+            if (u.attack_move) {
+                u.moveToPath(&state.nav_grid, u.attack_move_x, u.attack_move_y, true);
+            }
         }
         state.units_trained += 1;
         state.notifyEva("UNIT READY", false);
@@ -2200,8 +2212,8 @@ fn updateWorkers(state: *MainState, dt: f32) void {
                             if (dist < harvest_distance) {
                                 worker.state = .Harvesting;
                                 worker.harvest_timer = worker.harvest_time;
-                            } else {
-                                unit.moveTo(pile.x, pile.y);
+                            } else if (unit.isIdle() and unit.waypoint_count == 0) {
+                                unit.moveToPath(&state.nav_grid, pile.x, pile.y, false);
                             }
                         } else {
                             worker.reset();
@@ -2281,8 +2293,8 @@ fn updateWorkers(state: *MainState, dt: f32) void {
                                 } else {
                                     worker.reset();
                                 }
-                            } else {
-                                unit.moveTo(center_x, center_y);
+                            } else if (unit.isIdle() and unit.waypoint_count == 0) {
+                                unit.moveToPath(&state.nav_grid, center_x, center_y, false);
                             }
                         } else {
                             worker.reset();
@@ -2302,7 +2314,9 @@ fn updateWorkers(state: *MainState, dt: f32) void {
                             site_exists = true;
                             const dist = unit.distanceToPoint(site.centerX(), site.centerY());
                             if (dist > 70.0) {
-                                unit.moveTo(site.centerX(), site.centerY());
+                                if (unit.isIdle() and unit.waypoint_count == 0) {
+                                    unit.moveToPath(&state.nav_grid, site.centerX(), site.centerY(), false);
+                                }
                             } else {
                                 unit.stop();
                                 unit.facePoint(site.centerX(), site.centerY());

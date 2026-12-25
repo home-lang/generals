@@ -163,11 +163,12 @@ pub const CombatSystem = struct {
                 if (dist <= unit.attack_range) {
                     unit.target_x = unit.x;
                     unit.target_y = unit.y;
+                    unit.waypoint_count = 0;
                     unit.facePoint(target.x, target.y);
                     if (unit.canAttack()) {
                         self.fireUnitAtUnit(unit, i, target, target_idx);
                     }
-                } else {
+                } else if (unit.waypoint_count == 0 or unit.waypoint_idx >= unit.waypoint_count) {
                     unit.target_x = target.x;
                     unit.target_y = target.y;
                 }
@@ -180,11 +181,12 @@ pub const CombatSystem = struct {
                 if (dist <= unit.attack_range) {
                     unit.target_x = unit.x;
                     unit.target_y = unit.y;
+                    unit.waypoint_count = 0;
                     unit.facePoint(target_bld.centerX(), target_bld.centerY());
                     if (unit.canAttack()) {
                         self.fireUnitAtBuilding(unit, i, target_bld, bld_idx);
                     }
-                } else {
+                } else if (unit.waypoint_count == 0 or unit.waypoint_idx >= unit.waypoint_count) {
                     unit.target_x = target_bld.centerX();
                     unit.target_y = target_bld.centerY();
                 }
