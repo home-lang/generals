@@ -418,6 +418,16 @@ const RubbleDecal = struct {
     is_active: bool,
 };
 
+const TreadDecal = struct {
+    x: f32,
+    y: f32,
+    angle: f32,
+    half_w: f32,
+    age: f32,
+    max_age: f32,
+    is_active: bool,
+};
+
 const LaserBeam = struct {
     x1: f32,
     y1: f32,
@@ -505,6 +515,9 @@ const MainState = struct {
     rubble: [24]RubbleDecal,
     rubble_head: usize,
     rubble_count: usize,
+    treads: [128]TreadDecal,
+    tread_head: usize,
+    tread_count: usize,
     laser_beams: [24]LaserBeam,
     laser_beam_count: usize,
     minimap_ping: MinimapPing,
@@ -630,6 +643,9 @@ const MainState = struct {
             .rubble = undefined,
             .rubble_head = 0,
             .rubble_count = 0,
+            .treads = undefined,
+            .tread_head = 0,
+            .tread_count = 0,
             .laser_beams = undefined,
             .laser_beam_count = 0,
             .minimap_ping = .{ .x = 0, .y = 0, .timer = 0, .is_active = false },
@@ -738,6 +754,8 @@ const MainState = struct {
         self.crater_count = 0;
         self.rubble_head = 0;
         self.rubble_count = 0;
+        self.tread_head = 0;
+        self.tread_count = 0;
         self.laser_beam_count = 0;
         self.minimap_ping = .{ .x = 0, .y = 0, .timer = 0, .is_active = false };
         self.has_last_alert = false;
@@ -1134,6 +1152,20 @@ const MainState = struct {
         if (self.rubble_count < self.rubble.len) self.rubble_count += 1;
     }
 
+    pub fn addTread(self: *MainState, x: f32, y: f32, angle: f32, half_w: f32) void {
+        self.treads[self.tread_head] = .{
+            .x = x,
+            .y = y,
+            .angle = angle,
+            .half_w = half_w,
+            .age = 0.0,
+            .max_age = 16.0,
+            .is_active = true,
+        };
+        self.tread_head = (self.tread_head + 1) % self.treads.len;
+        if (self.tread_count < self.treads.len) self.tread_count += 1;
+    }
+
     pub fn addLaserBeam(self: *MainState, x1: f32, y1: f32, x2: f32, y2: f32) void {
         if (self.laser_beam_count < self.laser_beams.len) {
             self.laser_beams[self.laser_beam_count] = .{
@@ -1382,6 +1414,43 @@ const MainState = struct {
         }
         self.addOrderMarker(cx, cy, false);
         playAudioCue(.UnitMove, self.game_state.player_faction);
+    }
+
+    // Tactical Retreat (R = full squad fallback to HQ; Shift+R = extract wounded <50% HP units only!)
+    pub fn retreatSelectedUnits(self: *MainState, wounded_only: bool) usize {
+        var home_x: f32 = 220.0;
+        var home_y: f32 = 220.0;
+        var found_home = false;
+        for (self.game_state.building_manager.getBuildings()) |b| {
+            if (!b.is_alive or b.faction != self.game_state.player_faction) continue;
+            if (b.building_type == .CommandCenter) {
+                home_x = b.centerX() + 75.0;
+                home_y = b.centerY() + 75.0;
+                found_home = true;
+                break;
+            }
+            if (!found_home and b.building_type == .SupplyCenter) {
+                home_x = b.centerX();
+                home_y = b.centerY() + 60.0;
+                found_home = true;
+            }
+        }
+        var retreated: usize = 0;
+        for (self.selected_units[0..self.selected_unit_count]) |idx| {
+            if (self.game_state.unit_manager.getUnit(idx)) |u| {
+                if (!u.is_alive) continue;
+                if (wounded_only and u.health >= u.max_health * 0.50) continue;
+                const off_x = @as(f32, @floatFromInt(@mod(@as(i32, @intCast(retreated)), 4))) * 32.0 - 48.0;
+                const off_y = @as(f32, @floatFromInt(retreated / 4)) * 32.0 - 16.0;
+                u.moveToPath(&self.nav_grid, home_x + off_x, home_y + off_y, false);
+                retreated += 1;
+            }
+        }
+        if (retreated > 0) {
+            self.addOrderMarker(home_x, home_y, false);
+            playAudioCue(.UnitMove, self.game_state.player_faction);
+        }
+        return retreated;
     }
 
     // Assign selected units to a group
@@ -1863,6 +1932,16 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
         state.scatterSelectedUnits();
         state.attack_move_mode = false;
         state.notifyEva("SCATTERING SQUAD!", false);
+    }
+    if (window.key_r_pressed and state.selected_unit_count > 0 and state.game_state.selected_building_index == null) {
+        const wounded_only = window.key_shift;
+        const n = state.retreatSelectedUnits(wounded_only);
+        state.attack_move_mode = false;
+        if (n > 0) {
+            state.notifyEva(if (wounded_only) "EXTRACTING WOUNDED UNITS!" else "TACTICAL RETREAT TO BASE!", false);
+        } else if (wounded_only) {
+            state.notifyEva("NO WOUNDED UNITS (<50% HP) SELECTED", false);
+        }
     }
     if (window.key_k_pressed and state.selected_unit_count > 0) {
         var any_held = false;
@@ -3297,8 +3376,12 @@ fn updateOrderMarkers(state: *MainState, dt: f32) void {
 }
 
 fn updateParticlesAndPopups(state: *MainState, dt: f32) void {
-    // Emit desert dust puffs behind moving vehicles & smoke from burning structures
+    // Emit biome-tinted dust/snow puffs & tank tread tracks behind moving vehicles + smoke/sparks from damaged armor
     if (state.frame_count % 6 == 0) {
+        const is_snow = state.current_map == .AlpinePass;
+        const dust_r: f32 = if (is_snow) 0.88 else 0.68;
+        const dust_g: f32 = if (is_snow) 0.94 else 0.58;
+        const dust_b: f32 = if (is_snow) 0.98 else 0.4;
         for (state.game_state.unit_manager.getUnits()) |u| {
             if (!u.is_alive or u.is_aircraft or u.unit_type == .Infantry) continue;
             if (!u.isIdle()) {
@@ -3308,14 +3391,20 @@ fn updateParticlesAndPopups(state: *MainState, dt: f32) void {
                     (state.nextRandFloat() - 0.5) * 14.0,
                     (state.nextRandFloat() - 0.5) * 14.0,
                     4.0,
-                    0.68,
-                    0.58,
-                    0.4,
+                    dust_r,
+                    dust_g,
+                    dust_b,
                     0.45,
                 );
+                if (state.frame_count % 12 == 0) {
+                    state.addTread(u.x - @cos(u.angle) * (u.size * 0.25), u.y - @sin(u.angle) * (u.size * 0.25), u.angle, u.size * 0.34);
+                }
             }
             if (u.health < u.max_health * 0.4) {
-                state.spawnParticle(u.x, u.y - 4, (state.nextRandFloat() - 0.5) * 10.0, -18.0, 5.0, 0.22, 0.2, 0.2, 0.7);
+                state.spawnParticle(u.x, u.y - 4, (state.nextRandFloat() - 0.5) * 10.0, -18.0, 5.2, 0.2, 0.19, 0.19, 0.72);
+                if (state.frame_count % 18 == 0) {
+                    state.spawnParticle(u.x, u.y - 3, (state.nextRandFloat() - 0.5) * 32.0, -24.0, 2.8, 1.0, 0.65, 0.16, 0.32);
+                }
             }
         }
         for (state.game_state.building_manager.getBuildings()) |b| {
@@ -3377,6 +3466,11 @@ fn updateParticlesAndPopups(state: *MainState, dt: f32) void {
         if (!rb.is_active) continue;
         rb.age += dt;
         if (rb.age >= rb.max_age) rb.is_active = false;
+    }
+    for (state.treads[0..state.tread_count]) |*tr| {
+        if (!tr.is_active) continue;
+        tr.age += dt;
+        if (tr.age >= tr.max_age) tr.is_active = false;
     }
 
     var p_idx: usize = 0;
@@ -3789,8 +3883,8 @@ fn renderHelpOverlay(renderer: *SpriteRenderer, ctx: *RenderContext, state: *con
         "",
         "ARMY & TACTICS",
         "G / SHIFT+R-CLICK      ATTACK-MOVE",
-        "T / K / X              SCATTER / HOLD / STOP",
-        "L                      CYCLE FORMATION",
+        "T / K / X / L          SCAT/HOLD/STOP/FORM",
+        "R / SHIFT+R (UNITS)    RETREAT / WOUNDED",
         "CTRL+1-9 / 1-9 (2X)    GROUPS / CENTER",
     };
     const right_col = [_][]const u8{
@@ -3815,7 +3909,8 @@ fn renderHelpOverlay(renderer: *SpriteRenderer, ctx: *RenderContext, state: *con
         const is_hdr = ri == 0 or ri == 6;
         drawText(renderer, ctx, cx + 10, ry, line, if (is_hdr) 1.25 else 1.1, if (is_hdr) 0.4 else 0.88, if (is_hdr) 0.9 else 0.9, if (is_hdr) 1.0 else 0.94, 1.0);
     }
-    drawTextCentered(renderer, ctx, cx, y + h - 24, "PRESS [?] OR [ESC] TO CLOSE", 1.2, 0.62, 0.68, 0.75, 0.95);
+    drawTextCentered(renderer, ctx, cx, y + h - 42, "TIP: REAR-ARMOR FLANK SHOTS DEAL +35% BONUS DAMAGE TO TANKS", 1.05, 0.98, 0.76, 0.22, 0.95);
+    drawTextCentered(renderer, ctx, cx, y + h - 22, "PRESS [?] OR [ESC] TO CLOSE", 1.2, 0.62, 0.68, 0.75, 0.95);
 }
 
 fn renderIntelOverlay(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
@@ -4244,6 +4339,26 @@ fn renderTerrain(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
 }
 
 fn renderCraters(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
+    // Persistent fading tank track treads on terrain
+    const is_snow = state.current_map == .AlpinePass;
+    const tr_r: f32 = if (is_snow) 0.42 else 0.22;
+    const tr_g: f32 = if (is_snow) 0.50 else 0.19;
+    const tr_b: f32 = if (is_snow) 0.60 else 0.15;
+    for (state.treads[0..state.tread_count]) |tr| {
+        if (!tr.is_active) continue;
+        const sx = state.worldToScreenX(tr.x);
+        const sy = state.worldToScreenY(tr.y);
+        if (sx < -40 or sx > state.viewport_w + 40 or sy < -40 or sy > state.viewport_h + 40) continue;
+        const fade = (1.0 - (tr.age / tr.max_age)) * (if (is_snow) @as(f32, 0.40) else @as(f32, 0.26));
+        const cos_a = @cos(tr.angle);
+        const sin_a = @sin(tr.angle);
+        const px = -sin_a * tr.half_w;
+        const py = cos_a * tr.half_w;
+        const dx = cos_a * 4.5;
+        const dy = sin_a * 4.5;
+        sprite_renderer_draw_line(renderer, ctx, sx + px - dx, sy + py - dy, sx + px + dx, sy + py + dy, 3.0, tr_r, tr_g, tr_b, fade);
+        sprite_renderer_draw_line(renderer, ctx, sx - px - dx, sy - py - dy, sx - px + dx, sy - py + dy, 3.0, tr_r, tr_g, tr_b, fade);
+    }
     for (state.craters[0..state.crater_count]) |c| {
         if (!c.is_active) continue;
         const sx = state.worldToScreenX(c.x);
@@ -4633,12 +4748,16 @@ fn renderUnits(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const Mai
             .b = @min(1.0, base_colors.b + flash_u * 0.65),
         };
 
-        // Overlord Propaganda Aura ring & China Red-Star Horde Bonus ring!
+        // Overlord Propaganda Aura ring, China Red-Star Horde Bonus ring, & Heroic Rank-3 Ace ring!
         if (unit.unit_type == .Overlord) {
             const aura_pulse: f32 = 0.2 + 0.12 * @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.1);
             sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, 135.0, 0.96, 0.36, 0.16, aura_pulse);
         } else if (unit.has_horde_bonus) {
             sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, unit.size * 0.64, 0.98, 0.22, 0.14, 0.55);
+        }
+        if (unit.veterancy >= 3) {
+            const hero_pulse: f32 = 0.48 + 0.22 * @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.12);
+            sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, unit.size * 0.80, 1.0, 0.82, 0.18, hero_pulse);
         }
 
         // Selection circle (+ subtle weapon range preview when single unit selected)
