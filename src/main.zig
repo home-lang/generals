@@ -3491,6 +3491,21 @@ fn updateParticlesAndPopups(state: *MainState, dt: f32) void {
                 0.95,
             );
         }
+        // Bright welding sparks flying off active construction sites!
+        for (state.construction_manager.sites[0..state.construction_manager.count]) |site| {
+            if (!site.is_active) continue;
+            state.spawnParticle(
+                site.centerX() + (state.nextRandFloat() - 0.5) * site.getWidth() * 0.65,
+                site.centerY() + (state.nextRandFloat() - 0.5) * site.getHeight() * 0.5,
+                (state.nextRandFloat() - 0.5) * 48.0,
+                -28.0 - state.nextRandFloat() * 22.0,
+                3.0,
+                1.0,
+                0.86,
+                0.28,
+                0.34,
+            );
+        }
     }
 
     // Emit wispy smoke trails behind flying rockets
@@ -4664,11 +4679,16 @@ fn renderBuildings(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const
                 sprite_renderer_draw_filled_circle(renderer, ctx, cx, cy, 5, 0.95, 0.8, 0.2, 1.0);
             },
             .PowerPlant => {
-                // Twin cooling towers + glowing power core
+                // Twin cooling towers + dynamic pulsing power core (cyan when online, amber flicker on low power!)
+                const pwr_ok = building.faction == .GLA or state.game_state.building_manager.calculatePower(building.faction).net >= 0;
+                const core_pulse: f32 = 0.72 + 0.25 * @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.14 + building.x * 0.05);
+                const cr: f32 = if (pwr_ok) 0.2 else 0.96;
+                const cg: f32 = if (pwr_ok) 0.85 else 0.55;
+                const cb: f32 = if (pwr_ok) 0.98 else 0.14;
                 sprite_renderer_draw_filled_circle(renderer, ctx, sx + building.width * 0.3, cy, 13, 0.28, 0.3, 0.33, 1.0);
                 sprite_renderer_draw_filled_circle(renderer, ctx, sx + building.width * 0.7, cy, 13, 0.28, 0.3, 0.33, 1.0);
-                sprite_renderer_draw_filled_circle(renderer, ctx, sx + building.width * 0.3, cy, 7, 0.2, 0.85, 0.95, 0.9);
-                sprite_renderer_draw_filled_circle(renderer, ctx, sx + building.width * 0.7, cy, 7, 0.2, 0.85, 0.95, 0.9);
+                sprite_renderer_draw_filled_circle(renderer, ctx, sx + building.width * 0.3, cy, 7.5, cr, cg, cb, core_pulse);
+                sprite_renderer_draw_filled_circle(renderer, ctx, sx + building.width * 0.7, cy, 7.5, cr, cg, cb, core_pulse);
             },
             .Barracks => {
                 // Roof ridge + doorway
@@ -5178,6 +5198,47 @@ fn renderEffects(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
             sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, ring_r, 1.0, 0.45, 0.1, 0.85);
             sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, 38.0 * (1.0 - progress * 0.5), 1.0, 0.55, 0.1, 0.4);
         }
+    }
+
+    // Subtle biome ambient weather (Alpine snowfall flurries, Desert wind gusts, Twin Rivers water sparkles)
+    const t_now = state.match_time;
+    switch (state.current_map) {
+        .AlpinePass => {
+            var fi: u32 = 0;
+            while (fi < 28) : (fi += 1) {
+                const seed = @as(f32, @floatFromInt(fi));
+                const fx = @mod(seed * 97.3 + t_now * (18.0 + @mod(seed, 5.0) * 4.0) + @sin(t_now * 1.4 + seed) * 14.0, state.viewport_w);
+                const fy = @mod(seed * 63.7 + t_now * (34.0 + @mod(seed, 4.0) * 8.0), @max(120.0, state.viewport_h - 104.0));
+                if (fy > 42.0) {
+                    const fr: f32 = 1.6 + @mod(seed, 3.0) * 0.65;
+                    sprite_renderer_draw_filled_circle(renderer, ctx, fx, fy, fr, 0.94, 0.97, 1.0, 0.55);
+                }
+            }
+        },
+        .DesertFury => {
+            var gi: u32 = 0;
+            while (gi < 9) : (gi += 1) {
+                const seed = @as(f32, @floatFromInt(gi));
+                const gx = @mod(seed * 211.0 + t_now * (95.0 + @mod(seed, 3.0) * 28.0), state.viewport_w + 120.0) - 60.0;
+                const gy = 65.0 + @mod(seed * 119.0 + t_now * 14.0, @max(120.0, state.viewport_h - 190.0));
+                sprite_renderer_draw_line(renderer, ctx, gx, gy, gx + 42.0, gy + 5.0, 1.6, 0.92, 0.80, 0.52, 0.16);
+            }
+        },
+        .TwinRivers => {
+            var si: u32 = 0;
+            while (si < 8) : (si += 1) {
+                const seed = @as(f32, @floatFromInt(si));
+                const wx = 936.0 + @mod(seed * 19.0, 32.0);
+                const wy = 40.0 + @mod(seed * 167.0 + t_now * 18.0, game.WORLD_HEIGHT - 80.0);
+                const sx = state.worldToScreenX(wx);
+                const sy = state.worldToScreenY(wy);
+                if (sx > 0 and sx < state.viewport_w and sy > 42 and sy < state.viewport_h - 104) {
+                    const gl = 0.25 + 0.45 * @abs(@sin(t_now * 2.8 + seed * 1.7));
+                    sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, 2.2, 0.88, 0.96, 1.0, gl);
+                }
+            }
+        },
+        .UrbanFortress => {},
     }
 }
 
