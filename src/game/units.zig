@@ -30,6 +30,7 @@ pub const Unit = struct {
     attack_move_y: f32,
     kills: u16,
     veterancy: u8, // 0=Recruit, 1=Veteran, 2=Elite, 3=Heroic
+    hold_position: bool,
     is_aircraft: bool,
     is_alive: bool,
 
@@ -65,6 +66,7 @@ pub const Unit = struct {
             .attack_move_y = clamped_y,
             .kills = 0,
             .veterancy = 0,
+            .hold_position = false,
             .is_aircraft = stats.is_aircraft,
             .is_alive = true,
         };
@@ -121,6 +123,7 @@ pub const Unit = struct {
         self.forced_target_unit = null;
         self.forced_target_building = null;
         self.attack_move = false;
+        self.hold_position = false;
     }
 
     pub fn attackMoveTo(self: *Unit, x: f32, y: f32) void {
@@ -134,6 +137,15 @@ pub const Unit = struct {
         self.attack_move_y = cy;
         self.forced_target_unit = null;
         self.forced_target_building = null;
+        self.hold_position = false;
+    }
+
+    pub fn toggleHoldPosition(self: *Unit) void {
+        self.hold_position = !self.hold_position;
+        if (self.hold_position) {
+            self.stop();
+            self.hold_position = true;
+        }
     }
 
     pub fn setForcedTargetUnit(self: *Unit, idx: usize) void {

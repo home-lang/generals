@@ -60,6 +60,8 @@ const MacOSWindow = extern struct {
     key_v_pressed: bool,
     key_b_pressed: bool,
     key_n_pressed: bool,
+    key_k_pressed: bool,
+    key_i_pressed: bool,
     key_plus_pressed: bool,
     key_minus_pressed: bool,
     key_enter_pressed: bool,
@@ -1236,10 +1238,22 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
         return; // Don't process other input while placing
     }
 
-    // Attack-move mode (G) and Stop (X) and Cancel (Escape)
+    // Attack-move mode (G), Stop (X), Hold Position (K), and Cancel (Escape)
     if (window.key_x_pressed and state.selected_unit_count > 0) {
         state.stopSelectedUnits();
         state.attack_move_mode = false;
+    }
+    if (window.key_k_pressed and state.selected_unit_count > 0) {
+        var any_held = false;
+        for (state.selected_units[0..state.selected_unit_count]) |u_idx| {
+            if (state.game_state.unit_manager.getUnit(u_idx)) |u| {
+                if (u.is_alive and u.unit_type != .Worker) {
+                    u.toggleHoldPosition();
+                    if (u.hold_position) any_held = true;
+                }
+            }
+        }
+        state.notifyEva(if (any_held) "STANCE: HOLD POSITION" else "STANCE: GUARD", false);
     }
     if (window.key_g_pressed and state.selected_unit_count > 0) {
         state.attack_move_mode = !state.attack_move_mode;
@@ -2452,6 +2466,9 @@ fn renderGame(renderer: *SpriteRenderer, state: *const MainState) void {
         sprite_renderer_draw_selection_circle(renderer, &ctx, mx, my, 14, 1.0, 0.2, 0.15, 0.95);
         sprite_renderer_draw_line(renderer, &ctx, mx - 20, my, mx + 20, my, 2.0, 1.0, 0.2, 0.15, 0.95);
         sprite_renderer_draw_line(renderer, &ctx, mx, my - 20, mx, my + 20, 2.0, 1.0, 0.2, 0.15, 0.95);
+    } else if (state.selected_unit_count > 0 and state.current_mouse_y > 40 and state.current_mouse_y < state.viewport_h - 104) {
+        // Context-sensitive battlefield hover reticles (attack enemy, harvest supply, build site)
+        renderHoverContextReticle(renderer, &ctx, state);
     }
 
     // UI
@@ -2599,6 +2616,70 @@ fn renderPauseOverlay(renderer: *SpriteRenderer, ctx: *RenderContext, state: *co
             state.current_mouse_y >= ys[i] and state.current_mouse_y <= ys[i] + 40;
         sprite_renderer_draw_rect(renderer, ctx, cx - 110, ys[i], 220, 40, if (hover) 0.25 else 0.17, if (hover) 0.34 else 0.2, if (hover) 0.44 else 0.26, 1.0);
         drawTextCentered(renderer, ctx, cx, ys[i] + 13, lbl, 1.8, 0.95, 0.96, 0.98, 1.0);
+    }
+}
+
+fn renderHoverContextReticle(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
+    const wx = state.screenToWorldX(state.current_mouse_x);
+    const wy = state.screenToWorldY(state.current_mouse_y);
+    const pulse: f32 = 0.7 + 0.3 * @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.22);
+
+    // Check if hovering a visible enemy unit -> Red target reticle!
+    for (state.game_state.unit_manager.units[0..state.game_state.unit_manager.count]) |u| {
+        if (!u.is_alive or u.faction == state.game_state.player_faction) continue;
+        if (state.fog_enabled and !state.fog_of_war.isVisible(u.x, u.y)) continue;
+        const dx = wx - u.x;
+        const dy = wy - u.y;
+        const r = @max(u.size * 0.7, 18.0);
+        if (dx * dx + dy * dy <= r * r) {
+            const sx = state.worldToScreenX(u.x);
+            const sy = state.worldToScreenY(u.y);
+            sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, u.size * 0.85, 1.0, 0.18, 0.14, pulse);
+            sprite_renderer_draw_line(renderer, ctx, sx - 16, sy, sx - 7, sy, 2.0, 1.0, 0.2, 0.15, 0.95);
+            sprite_renderer_draw_line(renderer, ctx, sx + 7, sy, sx + 16, sy, 2.0, 1.0, 0.2, 0.15, 0.95);
+            return;
+        }
+    }
+
+    // Check if hovering an enemy building -> Red target frame!
+    for (state.game_state.building_manager.buildings[0..state.game_state.building_manager.count]) |b| {
+        if (!b.is_alive or b.faction == state.game_state.player_faction) continue;
+        if (state.fog_enabled and !state.fog_of_war.isRectExplored(b.x, b.y, b.width, b.height)) continue;
+        if (wx >= b.x and wx <= b.x + b.width and wy >= b.y and wy <= b.y + b.height) {
+            const sx = state.worldToScreenX(b.centerX());
+            const sy = state.worldToScreenY(b.centerY());
+            sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, @max(b.width, b.height) * 0.58, 1.0, 0.18, 0.14, pulse);
+            return;
+        }
+    }
+
+    // Check if any selected unit is a Worker hovering a supply pile or construction site
+    var has_worker = false;
+    for (state.selected_units[0..state.selected_unit_count]) |u_idx| {
+        if (state.game_state.unit_manager.getUnitConst(u_idx)) |u| {
+            if (u.is_alive and u.unit_type == .Worker) {
+                has_worker = true;
+                break;
+            }
+        }
+    }
+    if (!has_worker) return;
+
+    for (state.supply_manager.piles[0..state.supply_manager.count]) |pile| {
+        if (pile.is_depleted) continue;
+        const dx = wx - pile.x;
+        const dy = wy - pile.y;
+        if (dx * dx + dy * dy <= 38.0 * 38.0) {
+            sprite_renderer_draw_selection_circle(renderer, ctx, state.worldToScreenX(pile.x), state.worldToScreenY(pile.y), 32.0, 1.0, 0.85, 0.2, pulse);
+            return;
+        }
+    }
+    for (state.construction_manager.sites[0..state.construction_manager.count]) |site| {
+        if (!site.is_active or site.faction != state.game_state.player_faction) continue;
+        if (wx >= site.x - 10 and wx <= site.x + site.getWidth() + 10 and wy >= site.y - 10 and wy <= site.y + site.getHeight() + 10) {
+            sprite_renderer_draw_selection_circle(renderer, ctx, state.worldToScreenX(site.centerX()), state.worldToScreenY(site.centerY()), 42.0, 0.25, 0.9, 1.0, pulse);
+            return;
+        }
     }
 }
 
@@ -3093,7 +3174,10 @@ fn renderUnits(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const Mai
             }
         }
 
-        // Veterancy chevrons / stars (gold pips above health bar)
+        // Veterancy chevrons / stars (gold pips above health bar) + Hold Position shield indicator
+        if (unit.hold_position) {
+            sprite_renderer_draw_filled_circle(renderer, ctx, sx + half_size, sy - half_size, 4.5, 0.25, 0.78, 1.0, 0.95);
+        }
         if (unit.veterancy > 0) {
             var v: u8 = 0;
             while (v < unit.veterancy) : (v += 1) {

@@ -261,8 +261,8 @@ pub const CombatSystem = struct {
                     unit.target_x = unit.attack_move_x;
                     unit.target_y = unit.attack_move_y;
                 }
-            } else if (unit.isIdle()) {
-                // Idle guard: chase enemies slightly beyond range
+            } else if (unit.isIdle() and !unit.hold_position) {
+                // Idle guard: chase enemies slightly beyond range (skipped when holding position!)
                 const guard_range = @min(unit.vision_range, unit.attack_range * 1.45);
                 var guard_target: ?usize = null;
                 var guard_dist: f32 = guard_range;
@@ -592,4 +592,19 @@ test "defense turret fires at incoming enemy units when powered" {
     }
 
     try std.testing.expect(!um.units[enemy_idx].is_alive);
+}
+
+test "hold position unit does not chase out-of-range enemies" {
+    var cs = CombatSystem.init();
+    var um = units.UnitManager.init();
+    var bm = buildings.BuildingManager.init();
+
+    const guard_idx = um.addUnit(units.Unit.create(200, 200, .USA, .Crusader)).?;
+    um.units[guard_idx].toggleHoldPosition();
+    // Place enemy just beyond attack_range (165) but within guard_range (~210)
+    _ = um.addUnit(units.Unit.create(395, 200, .China, .Infantry));
+
+    cs.step(&um, &bm, 0.1, .USA);
+    um.units[guard_idx].update(0.5);
+    try std.testing.expectApproxEqAbs(@as(f32, 200.0), um.units[guard_idx].x, 0.01);
 }
