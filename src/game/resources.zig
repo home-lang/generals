@@ -132,7 +132,7 @@ pub const WorkerManager = struct {
     pub fn init() WorkerManager {
         var wm = WorkerManager{
             .worker_data = undefined,
-            .unit_to_worker = [_]?usize{null} ** 64,
+            .unit_to_worker = @splat(null),
             .count = 0,
         };
         for (0..MAX_WORKERS) |i| {

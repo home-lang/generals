@@ -213,7 +213,7 @@ const MainState = struct {
             .is_selecting = false,
             .selected_units = undefined,
             .selected_unit_count = 0,
-            .unit_groups = [_]UnitGroup{UnitGroup.init()} ** 10,
+            .unit_groups = @splat(UnitGroup.init()),
             .current_mouse_x = 0,
             .current_mouse_y = 0,
             .fog_of_war = game.FogOfWar.init(),
@@ -1781,6 +1781,20 @@ fn renderBuildButtons(renderer: *SpriteRenderer, ctx: *RenderContext, state: *co
 // Main Entry Point
 // =============================================================================
 
+fn getMonotonicNs() u64 {
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(std.c.CLOCK.UPTIME_RAW, &ts);
+    return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
+}
+
+fn sleepNs(ns: u64) void {
+    const req = std.c.timespec{
+        .sec = @intCast(ns / std.time.ns_per_s),
+        .nsec = @intCast(ns % std.time.ns_per_s),
+    };
+    _ = std.c.nanosleep(&req, null);
+}
+
 pub fn main() !void {
     const print = std.debug.print;
 
@@ -1831,16 +1845,14 @@ pub fn main() !void {
     print("  - Cmd+Q: Quit\n\n", .{});
 
     // Game loop
-    var last_instant = std.time.Instant.now() catch {
-        print("ERROR: Timer not supported\n", .{});
-        return;
-    };
+    var last_ns: u64 = getMonotonicNs();
 
     while (state.is_running) {
-        const current_instant = std.time.Instant.now() catch last_instant;
-        const dt_ns = current_instant.since(last_instant);
-        const dt: f32 = @as(f32, @floatFromInt(dt_ns)) / 1_000_000_000.0;
-        last_instant = current_instant;
+        const current_ns = getMonotonicNs();
+        const dt_ns = current_ns -| last_ns;
+        const raw_dt: f32 = @as(f32, @floatFromInt(dt_ns)) / 1_000_000_000.0;
+        const dt: f32 = @min(raw_dt, 0.05);
+        last_ns = current_ns;
 
         if (!macos_window_poll_events(&window)) {
             state.is_running = false;
@@ -1857,11 +1869,11 @@ pub fn main() !void {
         renderGame(&renderer, &state);
 
         // Frame rate limiting
-        const frame_end = std.time.Instant.now() catch current_instant;
-        const frame_duration_ns = frame_end.since(current_instant);
+        const frame_end_ns = getMonotonicNs();
+        const frame_duration_ns = frame_end_ns -| current_ns;
         const target_ns: u64 = @intFromFloat(FRAME_TIME * 1_000_000_000.0);
         if (frame_duration_ns < target_ns) {
-            std.posix.nanosleep(0, target_ns - frame_duration_ns);
+            sleepNs(target_ns - frame_duration_ns);
         }
     }
 
