@@ -1542,11 +1542,24 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
         state.game_state.centerCameraOn(inner_x * game.WORLD_WIDTH, inner_y * game.WORLD_HEIGHT, state.viewport_w, state.viewport_h);
         return;
     }
-    if (in_minimap and right_clicked and state.selected_unit_count > 0) {
+    if (in_minimap and right_clicked) {
         const inner_x = std.math.clamp((mouse_x - (mm.x + 5.0)) / (mm.w - 10.0), 0.0, 1.0);
         const inner_y = std.math.clamp((mouse_y - (mm.y + 5.0)) / (mm.h - 10.0), 0.0, 1.0);
-        state.moveSelectedUnits(inner_x * game.WORLD_WIDTH, inner_y * game.WORLD_HEIGHT);
-        return;
+        const target_wx = inner_x * game.WORLD_WIDTH;
+        const target_wy = inner_y * game.WORLD_HEIGHT;
+        if (state.selected_unit_count > 0) {
+            state.commandSelectedUnits(target_wx, target_wy, shift);
+            return;
+        } else if (state.game_state.selected_building_index) |bld_idx| {
+            if (state.game_state.building_manager.getBuilding(bld_idx)) |bld| {
+                if (bld.is_alive and (bld.building_type == .Barracks or bld.building_type == .WarFactory or bld.building_type == .CommandCenter)) {
+                    bld.setRallyPoint(target_wx, target_wy);
+                    state.addOrderMarker(target_wx, target_wy, false);
+                    state.notifyEva("RALLY POINT SET", false);
+                    return;
+                }
+            }
+        }
     }
 
     const world_x = state.screenToWorldX(mouse_x);
@@ -1906,9 +1919,21 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
             const insp_btn_y: f32 = state.viewport_h - 46;
             if (mouse_x >= insp_x and mouse_x <= insp_x + hud.insp_w and mouse_y >= insp_btn_y and mouse_y <= insp_btn_y + 24) {
                 if (state.selected_unit_count > 0) {
-                    if (mouse_x <= insp_mid) {
+                    const third = hud.insp_w / 3.0;
+                    if (mouse_x <= insp_x + third) {
                         state.attack_move_mode = !state.attack_move_mode;
                         state.notifyEva(if (state.attack_move_mode) "ATTACK-MOVE: CLICK TARGET" else "ATTACK-MOVE CANCELLED", false);
+                    } else if (mouse_x <= insp_x + third * 2.0) {
+                        var any_held = false;
+                        for (state.selected_units[0..state.selected_unit_count]) |u_idx| {
+                            if (state.game_state.unit_manager.getUnit(u_idx)) |u| {
+                                if (u.is_alive and u.unit_type != .Worker) {
+                                    u.toggleHoldPosition();
+                                    if (u.hold_position) any_held = true;
+                                }
+                            }
+                        }
+                        state.notifyEva(if (any_held) "STANCE: HOLD POSITION" else "STANCE: GUARD", false);
                     } else {
                         state.stopSelectedUnits();
                         state.attack_move_mode = false;
@@ -4687,19 +4712,57 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
     const insp_y: f32 = vh - 96;
     const half_btn_w: f32 = (insp_w - 28.0) * 0.5;
     const btn2_x: f32 = insp_x + 10.0 + half_btn_w + 8.0;
+    const tri_btn_w: f32 = (insp_w - 30.0) / 3.0;
+    const tri_x1: f32 = insp_x + 10.0;
+    const tri_x2: f32 = tri_x1 + tri_btn_w + 5.0;
+    const tri_x3: f32 = tri_x2 + tri_btn_w + 5.0;
     sprite_renderer_draw_rect(renderer, ctx, insp_x, insp_y, insp_w, 88, 0.13, 0.15, 0.2, 0.95);
     sprite_renderer_draw_rect(renderer, ctx, insp_x, insp_y, insp_w, 2, 0.35, 0.45, 0.6, 0.8);
 
     if (state.selected_unit_count > 1) {
         var sqbuf: [48]u8 = undefined;
         const sq_str = std.fmt.bufPrint(&sqbuf, "{d} UNITS SELECTED", .{state.selected_unit_count}) catch "SQUAD";
-        drawText(renderer, ctx, insp_x + 10, insp_y + 10, sq_str, 1.55, 0.3, 0.96, 0.45, 1.0);
-        drawText(renderer, ctx, insp_x + 10, insp_y + 30, "CTRL+1-9: GRP | K: HOLD", 1.1, 0.72, 0.78, 0.85, 1.0);
-        // Clickable ATK-MOVE and STOP buttons
-        sprite_renderer_draw_rect(renderer, ctx, insp_x + 10, vh - 46, half_btn_w, 24, if (state.attack_move_mode) 0.78 else 0.25, if (state.attack_move_mode) 0.2 else 0.3, 0.22, 1.0);
-        drawTextCentered(renderer, ctx, insp_x + 10 + half_btn_w * 0.5, vh - 39, "[G] ATK", 1.2, 1.0, 0.95, 0.92, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, btn2_x, vh - 46, half_btn_w, 24, 0.25, 0.26, 0.34, 1.0);
-        drawTextCentered(renderer, ctx, btn2_x + half_btn_w * 0.5, vh - 39, "[X] STOP", 1.2, 0.95, 0.95, 0.98, 1.0);
+        drawText(renderer, ctx, insp_x + 10, insp_y + 8, sq_str, 1.45, 0.3, 0.96, 0.45, 1.0);
+
+        // Live squad composition breakdown & aggregate HP!
+        var counts: [12]u16 = @splat(0);
+        var sum_hp: f32 = 0;
+        var sum_max_hp: f32 = 0;
+        var any_holding = false;
+        for (state.selected_units[0..state.selected_unit_count]) |u_idx| {
+            if (state.game_state.unit_manager.getUnitConst(u_idx)) |u| {
+                if (!u.is_alive) continue;
+                counts[@intFromEnum(u.unit_type)] += 1;
+                sum_hp += u.health;
+                sum_max_hp += u.max_health;
+                if (u.hold_position) any_holding = true;
+            }
+        }
+        const short_names = [_][]const u8{ "INF", "TNK", "HUM", "CRU", "PAL", "COM", "BTM", "OVL", "TEC", "SCP", "QAD", "DZR" };
+        var comp_buf: [64]u8 = undefined;
+        var comp_len: usize = 0;
+        var shown_types: usize = 0;
+        for (counts, 0..) |cnt, ti| {
+            if (cnt == 0 or shown_types >= 3) continue;
+            const sep: []const u8 = if (comp_len > 0) " " else "";
+            const piece = std.fmt.bufPrint(comp_buf[comp_len..], "{s}{d}X{s}", .{ sep, cnt, short_names[ti] }) catch break;
+            comp_len += piece.len;
+            shown_types += 1;
+        }
+        drawText(renderer, ctx, insp_x + 10, insp_y + 28, comp_buf[0..comp_len], 1.15, 0.84, 0.88, 0.94, 1.0);
+
+        // Clickable ATK, HOLD, STOP buttons
+        sprite_renderer_draw_rect(renderer, ctx, tri_x1, vh - 46, tri_btn_w, 22, if (state.attack_move_mode) 0.78 else 0.25, if (state.attack_move_mode) 0.2 else 0.3, 0.22, 1.0);
+        drawTextCentered(renderer, ctx, tri_x1 + tri_btn_w * 0.5, vh - 40, "[G]ATK", 1.1, 1.0, 0.95, 0.92, 1.0);
+        sprite_renderer_draw_rect(renderer, ctx, tri_x2, vh - 46, tri_btn_w, 22, if (any_holding) 0.16 else 0.2, if (any_holding) 0.52 else 0.28, if (any_holding) 0.72 else 0.38, 1.0);
+        drawTextCentered(renderer, ctx, tri_x2 + tri_btn_w * 0.5, vh - 40, "[K]HLD", 1.1, 0.92, 0.96, 1.0, 1.0);
+        sprite_renderer_draw_rect(renderer, ctx, tri_x3, vh - 46, tri_btn_w, 22, 0.25, 0.26, 0.34, 1.0);
+        drawTextCentered(renderer, ctx, tri_x3 + tri_btn_w * 0.5, vh - 40, "[X]STP", 1.1, 0.95, 0.95, 0.98, 1.0);
+
+        // Aggregate squad health bar
+        const sq_ratio = if (sum_max_hp > 0) sum_hp / sum_max_hp else 0.0;
+        sprite_renderer_draw_rect(renderer, ctx, insp_x + 10, vh - 20, insp_w - 20, 8, 0.24, 0.1, 0.1, 1.0);
+        sprite_renderer_draw_rect(renderer, ctx, insp_x + 11, vh - 19, (insp_w - 22) * sq_ratio, 6, 0.15, 0.88, 0.22, 1.0);
     } else if (state.game_state.selected_unit_index) |idx| {
         if (state.game_state.unit_manager.getUnitConst(idx)) |unit| {
             if (unit.is_alive) {
@@ -4719,11 +4782,13 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
                 const vet_str = std.fmt.bufPrint(&vbuf, "{s} K:{d}{s}", .{ rank_name, unit.kills, if (unit.hold_position) " [HLD]" else "" }) catch "";
                 drawText(renderer, ctx, insp_x + 10, insp_y + 40, vet_str, 1.1, 0.96, 0.82, 0.25, 1.0);
 
-                // Clickable ATK-MOVE and STOP buttons
-                sprite_renderer_draw_rect(renderer, ctx, insp_x + 10, vh - 46, half_btn_w, 22, if (state.attack_move_mode) 0.78 else 0.25, if (state.attack_move_mode) 0.2 else 0.3, 0.22, 1.0);
-                drawTextCentered(renderer, ctx, insp_x + 10 + half_btn_w * 0.5, vh - 40, "[G] ATK", 1.15, 1.0, 0.95, 0.92, 1.0);
-                sprite_renderer_draw_rect(renderer, ctx, btn2_x, vh - 46, half_btn_w, 22, 0.25, 0.26, 0.34, 1.0);
-                drawTextCentered(renderer, ctx, btn2_x + half_btn_w * 0.5, vh - 40, "[X] STOP", 1.15, 0.95, 0.95, 0.98, 1.0);
+                // Clickable ATK, HOLD, STOP buttons
+                sprite_renderer_draw_rect(renderer, ctx, tri_x1, vh - 46, tri_btn_w, 22, if (state.attack_move_mode) 0.78 else 0.25, if (state.attack_move_mode) 0.2 else 0.3, 0.22, 1.0);
+                drawTextCentered(renderer, ctx, tri_x1 + tri_btn_w * 0.5, vh - 40, "[G]ATK", 1.1, 1.0, 0.95, 0.92, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tri_x2, vh - 46, tri_btn_w, 22, if (unit.hold_position) 0.16 else 0.2, if (unit.hold_position) 0.52 else 0.28, if (unit.hold_position) 0.72 else 0.38, 1.0);
+                drawTextCentered(renderer, ctx, tri_x2 + tri_btn_w * 0.5, vh - 40, "[K]HLD", 1.1, 0.92, 0.96, 1.0, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tri_x3, vh - 46, tri_btn_w, 22, 0.25, 0.26, 0.34, 1.0);
+                drawTextCentered(renderer, ctx, tri_x3 + tri_btn_w * 0.5, vh - 40, "[X]STP", 1.1, 0.95, 0.95, 0.98, 1.0);
 
                 const hp_ratio = unit.health / unit.max_health;
                 sprite_renderer_draw_rect(renderer, ctx, insp_x + 10, vh - 20, insp_w - 20, 8, 0.24, 0.1, 0.1, 1.0);
