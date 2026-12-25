@@ -65,6 +65,15 @@ pub const MapType = enum {
 
 pub const ARMOR_UPGRADE_COST: i32 = 1000;
 pub const WEAPON_UPGRADE_COST: i32 = 1200;
+pub const SUPPLY_UPGRADE_COST: i32 = 900;
+
+pub fn getSupplyUpgradeName(faction: Faction) []const u8 {
+    return switch (faction) {
+        .USA => "SUPPLY LINES",
+        .China => "HEAVY CONVOY",
+        .GLA => "WORKER SHOES",
+    };
+}
 
 pub const Faction = enum {
     USA,

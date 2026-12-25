@@ -16,6 +16,7 @@ pub const GameState = struct {
     player_power: i32,
     armor_upgraded: bool,
     weapon_upgraded: bool,
+    supply_upgraded: bool,
 
     // Managers
     unit_manager: units.UnitManager,
@@ -42,6 +43,7 @@ pub const GameState = struct {
             .player_power = 100,
             .armor_upgraded = false,
             .weapon_upgraded = false,
+            .supply_upgraded = false,
             .unit_manager = units.UnitManager.init(),
             .building_manager = buildings.BuildingManager.init(),
             .production_queue = buildings.ProductionQueue.init(),
@@ -71,6 +73,7 @@ pub const GameState = struct {
         self.player_power = 0;
         self.armor_upgraded = false;
         self.weapon_upgraded = false;
+        self.supply_upgraded = false;
 
         // Reset managers
         self.unit_manager = units.UnitManager.init();
@@ -235,6 +238,20 @@ pub const GameState = struct {
         return true;
     }
 
+    /// Supply Center Logistics Upgrade (USA Supply Lines / China Heavy Convoy / GLA Worker Shoes):
+    /// +25% worker speed, +40% carry capacity & faster harvesting!
+    pub fn purchaseSupplyUpgrade(self: *GameState) bool {
+        if (self.supply_upgraded or self.player_money < types.SUPPLY_UPGRADE_COST) return false;
+        self.player_money -= types.SUPPLY_UPGRADE_COST;
+        self.supply_upgraded = true;
+        for (self.unit_manager.getUnits()) |*u| {
+            if (u.is_alive and u.faction == self.player_faction and u.unit_type == .Worker) {
+                u.speed *= 1.25;
+            }
+        }
+        return true;
+    }
+
     pub const SpawnedUnit = struct {
         unit_idx: usize,
         unit_type: types.UnitType,
@@ -270,6 +287,9 @@ pub const GameState = struct {
                     new_unit.base_damage *= 1.25;
                     new_unit.damage *= 1.25;
                 }
+                if (self.supply_upgraded and completed.unit_type == .Worker) {
+                    new_unit.speed *= 1.25;
+                }
                 if (building.has_rally and completed.unit_type != .Worker) {
                     new_unit.attackMoveTo(building.rally_x, building.rally_y);
                 }
@@ -299,6 +319,12 @@ test "tech upgrades boost existing and newly trained units" {
     try std.testing.expect(gs.purchaseWeaponUpgrade());
     try std.testing.expectApproxEqAbs(before_hp * 1.25, gs.unit_manager.units[0].max_health, 0.1);
     try std.testing.expectApproxEqAbs(before_dmg * 1.25, gs.unit_manager.units[0].damage, 0.1);
+
+    const w_idx = gs.unit_manager.addUnit(units.Unit.create(200, 200, .USA, .Worker)).?;
+    const before_spd = gs.unit_manager.units[w_idx].speed;
+    try std.testing.expect(gs.purchaseSupplyUpgrade());
+    try std.testing.expect(!gs.purchaseSupplyUpgrade());
+    try std.testing.expectApproxEqAbs(before_spd * 1.25, gs.unit_manager.units[w_idx].speed, 0.1);
 }
 
 test "completed production refunds cost if unit cap is reached" {

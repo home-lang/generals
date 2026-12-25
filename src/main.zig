@@ -2723,6 +2723,32 @@ fn triggerBuildSlot(state: *MainState, building: *game.Building, bld_idx: usize,
         } else if (btn_i == 5) {
             queueBatchUnits(state, .Worker, bld_idx, shift_batch);
         }
+    } else if (building.building_type == .SupplyCenter) {
+        if (btn_i == 0) {
+            if (state.game_state.purchaseSupplyUpgrade()) {
+                // Boost all active player workers to 420 carry (+40%) and faster 2.2s harvest!
+                for (state.game_state.unit_manager.units[0..state.game_state.unit_manager.count], 0..) |u, u_idx| {
+                    if (u.is_alive and u.faction == state.game_state.player_faction and u.unit_type == .Worker) {
+                        if (state.worker_manager.getWorkerData(u_idx)) |wd| {
+                            wd.max_carry = 420;
+                            wd.harvest_time = 2.2;
+                        }
+                    }
+                }
+                const upg_msg: []const u8 = switch (state.game_state.player_faction) {
+                    .USA => "SUPPLY LINES COMPLETE! +40% CARRY & +25% SPEED",
+                    .China => "HEAVY CONVOY COMPLETE! +40% CARRY & +25% SPEED",
+                    .GLA => "WORKER SHOES COMPLETE! +40% CARRY & +25% SPEED",
+                };
+                state.notifyEva(upg_msg, false);
+                playAudioCue(.UpgradeComplete, state.game_state.player_faction);
+            } else if (state.game_state.supply_upgraded) {
+                state.notifyEva("SUPPLY LOGISTICS ALREADY UPGRADED", false);
+            } else {
+                state.notifyEva("INSUFFICIENT FUNDS ($900)", true);
+                playAudioCue(.InsufficientFunds, state.game_state.player_faction);
+            }
+        }
     }
 }
 
@@ -2807,7 +2833,12 @@ fn updateGame(state: *MainState, dt: f32) void {
     const spawned_n = state.game_state.updateProductionParallel(dt * state.general_rank.productionSpeedMult(), &spawned_buf);
     for (spawned_buf[0..spawned_n]) |spawned| {
         if (spawned.unit_type == .Worker) {
-            _ = state.worker_manager.registerWorker(spawned.unit_idx);
+            if (state.worker_manager.registerWorker(spawned.unit_idx)) |w_idx| {
+                if (state.game_state.supply_upgraded) {
+                    state.worker_manager.worker_data[w_idx].max_carry = 420;
+                    state.worker_manager.worker_data[w_idx].harvest_time = 2.2;
+                }
+            }
         } else if (state.game_state.unit_manager.getUnit(spawned.unit_idx)) |u| {
             if (state.general_rank.trainsVeterans()) {
                 _ = u.addKill();
@@ -4254,12 +4285,13 @@ fn renderIntelOverlay(renderer: *SpriteRenderer, ctx: *RenderContext, state: *co
     }) catch "";
     drawTextCentered(renderer, ctx, cx, y + 210, sstr, 1.25, 0.96, 0.84, 0.28, 1.0);
 
-    var ubuf: [72]u8 = undefined;
-    const ustr = std.fmt.bufPrint(&ubuf, "ARMOR +25%: {s}  |  WEAPONS +25%: {s}", .{
+    var ubuf: [96]u8 = undefined;
+    const ustr = std.fmt.bufPrint(&ubuf, "ARMOR: {s} | WEAPONS: {s} | SUPPLY: {s}", .{
         if (state.game_state.armor_upgraded) "YES" else "NO",
         if (state.game_state.weapon_upgraded) "YES" else "NO",
+        if (state.game_state.supply_upgraded) "YES" else "NO",
     }) catch "";
-    drawTextCentered(renderer, ctx, cx, y + 234, ustr, 1.35, 0.68, 0.86, 0.96, 1.0);
+    drawTextCentered(renderer, ctx, cx, y + 234, ustr, 1.25, 0.68, 0.86, 0.96, 1.0);
     drawTextCentered(renderer, ctx, cx, y + 260, "PRESS [I] OR [ESC] TO CLOSE", 1.2, 0.6, 0.65, 0.72, 0.95);
 }
 
@@ -6336,6 +6368,26 @@ fn renderBuildButtons(renderer: *SpriteRenderer, ctx: *RenderContext, state: *co
                 drawTextCentered(renderer, ctx, w_btn_x + 32, w_btn_y + 64, wcstr, 1.15, if (w_afford) 0.96 else 0.9, if (w_afford) 0.84 else 0.25, 0.15, 1.0);
                 if (w_hover) {
                     tooltip_text = std.fmt.bufPrint(&tooltip_buf, "TRAIN WORKER/DOZER | COST ${d} | HARVESTS & SPEEDS BUILD", .{w_stats.cost}) catch "";
+                }
+            } else if (building.building_type == .SupplyCenter) {
+                // Slot 0 [Q]: Supply Center Logistics Upgrade (Supply Lines / Heavy Convoy / Worker Shoes)
+                const btn_x: f32 = 16;
+                const btn_y: f32 = vh - 92;
+                const done = state.game_state.supply_upgraded;
+                const can_afford = !done and state.game_state.player_money >= game.types.SUPPLY_UPGRADE_COST;
+                const hovered = state.current_mouse_x >= btn_x and state.current_mouse_x <= btn_x + 64 and
+                    state.current_mouse_y >= btn_y and state.current_mouse_y <= btn_y + 78;
+                sprite_renderer_draw_rect(renderer, ctx, btn_x, btn_y, 64, 78, if (done) 0.2 else if (hovered) 0.95 else 0.72, if (done) 0.75 else if (hovered) 0.8 else 0.56, 0.16, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, btn_x + 2, btn_y + 2, 60, 74, 0.15, 0.13, 0.1, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, btn_x + 18, btn_y + 18, 28, 20, 0.95, 0.76, 0.18, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, btn_x + 22, btn_y + 22, 20, 12, 0.72, 0.52, 0.1, 1.0);
+                drawText(renderer, ctx, btn_x + 5, btn_y + 5, "Q", 1.2, 0.7, 0.85, 1.0, 0.95);
+                const short_lbl: []const u8 = if (state.game_state.player_faction == .GLA) "SHOES" else "SUPPLY+";
+                drawTextCentered(renderer, ctx, btn_x + 32, btn_y + 51, short_lbl, 1.05, 0.96, 0.92, 0.78, 1.0);
+                drawTextCentered(renderer, ctx, btn_x + 32, btn_y + 64, if (done) "DONE" else "$900", 1.15, if (done) 0.3 else if (can_afford) 0.96 else 0.9, if (done) 0.95 else if (can_afford) 0.84 else 0.25, 0.18, 1.0);
+                if (hovered) {
+                    const upg_name = game.types.getSupplyUpgradeName(state.game_state.player_faction);
+                    tooltip_text = std.fmt.bufPrint(&tooltip_buf, "{s} ($900) | +40% CARRY (420) & +25% WORKER SPEED", .{upg_name}) catch upg_name;
                 }
             }
         }
