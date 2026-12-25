@@ -69,31 +69,16 @@ mkdir -p "$DMG_DIR"
 # =============================================================================
 echo -e "${BLUE}[2/8] Building game executable (Release mode)...${NC}"
 
-# Build via Home compiler (generals is built from the home project)
-HOME_DIR="$PROJECT_DIR/../home"
-if [ -d "$HOME_DIR" ]; then
-    cd "$HOME_DIR"
-    echo "   Building via Home compiler..."
-    # Use 'zig build' to install the executable without running it
-    # The generals executable is installed via b.installArtifact()
-    zig build -Doptimize=ReleaseFast 2>&1 || {
-        echo -e "${YELLOW}   Warning: Fresh build had issues, using existing binary...${NC}"
-    }
-    cd "$PROJECT_DIR"
-fi
+# Build directly from this repository's build.zig (ReleaseFast)
+cd "$PROJECT_DIR"
+echo "   Building generals executable with Zig (ReleaseFast)..."
+zig build -Doptimize=ReleaseFast
 
-# Check for built executable (either in home project or local)
-GENERALS_BIN=""
-if [ -f "$HOME_DIR/zig-out/bin/generals" ]; then
-    GENERALS_BIN="$HOME_DIR/zig-out/bin/generals"
-elif [ -f "$PROJECT_DIR/zig-out/bin/generals" ]; then
-    GENERALS_BIN="$PROJECT_DIR/zig-out/bin/generals"
-fi
+GENERALS_BIN="$PROJECT_DIR/zig-out/bin/generals"
 
-if [ -z "$GENERALS_BIN" ]; then
+if [ ! -f "$GENERALS_BIN" ]; then
     echo -e "${RED}ERROR: Build failed - executable not found${NC}"
-    echo "   Checked: $HOME_DIR/zig-out/bin/generals"
-    echo "   Checked: $PROJECT_DIR/zig-out/bin/generals"
+    echo "   Checked: $GENERALS_BIN"
     exit 1
 fi
 
