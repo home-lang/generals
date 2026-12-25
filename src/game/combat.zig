@@ -257,6 +257,9 @@ pub const CombatSystem = struct {
                 if (sight_enemy) |e_idx| {
                     unit.target_x = all_units[e_idx].x;
                     unit.target_y = all_units[e_idx].y;
+                } else if (unit.waypoint_count > 0 and unit.waypoint_idx < unit.waypoint_count) {
+                    unit.target_x = unit.waypoints[unit.waypoint_idx][0];
+                    unit.target_y = unit.waypoints[unit.waypoint_idx][1];
                 } else {
                     unit.target_x = unit.attack_move_x;
                     unit.target_y = unit.attack_move_y;

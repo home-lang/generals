@@ -452,10 +452,11 @@ const MainState = struct {
     // Construction
     construction_manager: game.ConstructionManager,
 
-    // Victory conditions, Generals Powers & Crates
+    // Victory conditions, Generals Powers, Crates & A* NavGrid
     victory_checker: game.VictoryChecker,
     powers: game.GeneralsPowers,
     crate_manager: game.CrateManager,
+    nav_grid: game.NavGrid,
 
     // Timing
     is_running: bool,
@@ -525,6 +526,7 @@ const MainState = struct {
             .victory_checker = game.VictoryChecker.init(),
             .powers = game.GeneralsPowers.init(.USA),
             .crate_manager = game.CrateManager.init(),
+            .nav_grid = game.NavGrid.buildFromMap(.DesertFury),
             .is_running = true,
             .frame_count = 0,
         };
@@ -536,6 +538,7 @@ const MainState = struct {
     pub fn setupMatch(self: *MainState, faction: game.Faction, difficulty: game.Difficulty) void {
         self.difficulty = difficulty;
         self.current_map = self.menu_map;
+        self.nav_grid = game.NavGrid.buildFromMap(self.current_map);
         self.game_state = game.GameState.init();
         self.game_state.startSkirmishWithFaction(faction);
 
@@ -843,9 +846,9 @@ const MainState = struct {
                 const offset_x = (@as(f32, @floatFromInt(col)) - @as(f32, @floatFromInt(cols - 1)) * 0.5) * spacing;
                 const offset_y = (@as(f32, @floatFromInt(row)) - @as(f32, @floatFromInt(rows - 1)) * 0.5) * spacing;
                 if (attack_move and unit.unit_type != .Worker) {
-                    unit.attackMoveTo(target_x + offset_x, target_y + offset_y);
+                    unit.moveToPath(&self.nav_grid, target_x + offset_x, target_y + offset_y, true);
                 } else {
-                    unit.moveTo(target_x + offset_x, target_y + offset_y);
+                    unit.moveToPath(&self.nav_grid, target_x + offset_x, target_y + offset_y, false);
                 }
                 i += 1;
             }
@@ -1831,15 +1834,16 @@ fn updateGame(state: *MainState, dt: f32) void {
         playAudioCue(.UnitReady, state.game_state.player_faction);
     }
 
-    // Update AI production queues & AI controllers
+    // Update AI production queues & AI controllers (with A* bridge/obstacle nav!)
     updateAIProduction(state, dt);
     for (0..2) |i| {
-        state.ai_enemies[i].update(
+        state.ai_enemies[i].updateWithNav(
             dt,
             &state.game_state.unit_manager,
             &state.game_state.building_manager,
             &state.ai_production[i],
             &state.ai_money[i],
+            &state.nav_grid,
         );
     }
 

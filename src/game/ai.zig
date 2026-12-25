@@ -3,6 +3,7 @@ const std = @import("std");
 const types = @import("types.zig");
 const units = @import("units.zig");
 const buildings = @import("buildings.zig");
+const pathing = @import("pathing.zig");
 
 pub const AIState = enum {
     Idle,
@@ -84,6 +85,18 @@ pub const AIController = struct {
         production_queue: *buildings.ProductionQueue,
         ai_money: *i32,
     ) void {
+        self.updateWithNav(dt, unit_manager, building_manager, production_queue, ai_money, null);
+    }
+
+    pub fn updateWithNav(
+        self: *AIController,
+        dt: f32,
+        unit_manager: *units.UnitManager,
+        building_manager: *buildings.BuildingManager,
+        production_queue: *buildings.ProductionQueue,
+        ai_money: *i32,
+        nav_grid: ?*const pathing.NavGrid,
+    ) void {
         self.think_timer += dt;
         self.attack_timer += dt;
         self.income_timer += dt;
@@ -107,7 +120,7 @@ pub const AIController = struct {
 
         if (self.attack_timer >= self.attack_interval) {
             self.attack_timer = 0;
-            self.launchAttack(unit_manager, building_manager);
+            self.launchAttack(unit_manager, building_manager, nav_grid);
         }
 
         self.defendBase(unit_manager, building_manager);
@@ -353,6 +366,7 @@ pub const AIController = struct {
         self: *AIController,
         unit_manager: *units.UnitManager,
         building_manager: *buildings.BuildingManager,
+        nav_grid: ?*const pathing.NavGrid,
     ) void {
         const base = self.getBaseCenter(building_manager);
 
@@ -434,7 +448,11 @@ pub const AIController = struct {
             }
             const spread_x = @as(f32, @floatFromInt(@mod(@as(i32, @intCast(sent_count)), 4))) * 34.0 - 50.0;
             const spread_y = @as(f32, @floatFromInt(sent_count / 4)) * 34.0 - 20.0;
-            unit.attackMoveTo(target_x + spread_x, target_y + spread_y);
+            if (nav_grid) |grid| {
+                unit.moveToPath(grid, target_x + spread_x, target_y + spread_y, true);
+            } else {
+                unit.attackMoveTo(target_x + spread_x, target_y + spread_y);
+            }
             sent_count += 1;
         }
     }

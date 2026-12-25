@@ -14,6 +14,7 @@ pub const victory = @import("victory.zig");
 pub const powers = @import("powers.zig");
 pub const crates = @import("crates.zig");
 pub const maps = @import("maps.zig");
+pub const pathing = @import("pathing.zig");
 
 // Re-export commonly used types at top level
 pub const WORLD_WIDTH = types.WORLD_WIDTH;
@@ -76,6 +77,7 @@ pub const PowerKind = powers.PowerKind;
 
 pub const CrateManager = crates.CrateManager;
 pub const CrateKind = crates.CrateKind;
+pub const NavGrid = pathing.NavGrid;
 
 test "end-to-end skirmish simulation stays bounded and free of NaNs" {
     const std = @import("std");
@@ -128,4 +130,5 @@ test {
     _ = powers;
     _ = crates;
     _ = maps;
+    _ = pathing;
 }

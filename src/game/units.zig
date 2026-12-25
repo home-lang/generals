@@ -1,12 +1,16 @@
 // Unit management module
 const std = @import("std");
 const types = @import("types.zig");
+const pathing = @import("pathing.zig");
 
 pub const Unit = struct {
     x: f32,
     y: f32,
     target_x: f32,
     target_y: f32,
+    waypoints: [pathing.MAX_WAYPOINTS][2]f32,
+    waypoint_count: u8,
+    waypoint_idx: u8,
     angle: f32,
     speed: f32,
     size: f32,
@@ -43,6 +47,9 @@ pub const Unit = struct {
             .y = clamped_y,
             .target_x = clamped_x,
             .target_y = clamped_y,
+            .waypoints = undefined,
+            .waypoint_count = 0,
+            .waypoint_idx = 0,
             .angle = 0.0,
             .speed = stats.speed,
             .size = stats.size,
@@ -87,10 +94,16 @@ pub const Unit = struct {
             if (move_dist >= dist) {
                 self.x = self.target_x;
                 self.y = self.target_y;
+                self.advanceWaypoint();
             } else {
                 self.x += (dx / dist) * move_dist;
                 self.y += (dy / dist) * move_dist;
+                if (dist < 16.0 and self.waypoint_idx + 1 < self.waypoint_count) {
+                    self.advanceWaypoint();
+                }
             }
+        } else if (self.waypoint_idx + 1 < self.waypoint_count) {
+            self.advanceWaypoint();
         } else if (self.attack_move) {
             const adx = self.attack_move_x - self.x;
             const ady = self.attack_move_y - self.y;
@@ -116,10 +129,43 @@ pub const Unit = struct {
         }
     }
 
+    fn advanceWaypoint(self: *Unit) void {
+        if (self.waypoint_idx + 1 < self.waypoint_count) {
+            self.waypoint_idx += 1;
+            self.target_x = self.waypoints[self.waypoint_idx][0];
+            self.target_y = self.waypoints[self.waypoint_idx][1];
+        } else {
+            self.waypoint_count = 0;
+            self.waypoint_idx = 0;
+        }
+    }
+
+    pub fn moveToPath(self: *Unit, grid: *const pathing.NavGrid, x: f32, y: f32, is_attack_move: bool) void {
+        if (self.is_aircraft) {
+            if (is_attack_move) self.attackMoveTo(x, y) else self.moveTo(x, y);
+            return;
+        }
+        const count = grid.findPath(self.x, self.y, x, y, &self.waypoints);
+        self.waypoint_count = count;
+        self.waypoint_idx = 0;
+        self.target_x = self.waypoints[0][0];
+        self.target_y = self.waypoints[0][1];
+        self.forced_target_unit = null;
+        self.forced_target_building = null;
+        self.hold_position = false;
+        self.attack_move = is_attack_move;
+        if (is_attack_move) {
+            self.attack_move_x = self.waypoints[count - 1][0];
+            self.attack_move_y = self.waypoints[count - 1][1];
+        }
+    }
+
     pub fn moveTo(self: *Unit, x: f32, y: f32) void {
         const margin = self.size * 0.5 + 8.0;
         self.target_x = std.math.clamp(x, margin, types.WORLD_WIDTH - margin);
         self.target_y = std.math.clamp(y, margin, types.WORLD_HEIGHT - margin);
+        self.waypoint_count = 0;
+        self.waypoint_idx = 0;
         self.forced_target_unit = null;
         self.forced_target_building = null;
         self.attack_move = false;
@@ -132,6 +178,8 @@ pub const Unit = struct {
         const cy = std.math.clamp(y, margin, types.WORLD_HEIGHT - margin);
         self.target_x = cx;
         self.target_y = cy;
+        self.waypoint_count = 0;
+        self.waypoint_idx = 0;
         self.attack_move = true;
         self.attack_move_x = cx;
         self.attack_move_y = cy;
@@ -163,6 +211,8 @@ pub const Unit = struct {
     pub fn stop(self: *Unit) void {
         self.target_x = self.x;
         self.target_y = self.y;
+        self.waypoint_count = 0;
+        self.waypoint_idx = 0;
         self.forced_target_unit = null;
         self.forced_target_building = null;
         self.attack_move = false;
