@@ -1736,6 +1736,21 @@ fn updateGame(state: *MainState, dt: f32) void {
         state.game_state.selected_unit_index = state.selected_units[0];
     }
 
+    // War Factory vehicle repair & Barracks field healing
+    if (state.game_state.building_manager.supportNearbyUnits(&state.game_state.unit_manager, dt) > 0 and state.frame_count % 14 == 0) {
+        for (state.game_state.unit_manager.getUnits()) |u| {
+            if (!u.is_alive or u.faction != state.game_state.player_faction or u.health >= u.max_health) continue;
+            for (state.game_state.building_manager.getBuildings()) |b| {
+                if (!b.is_alive or b.faction != u.faction) continue;
+                if (b.building_type != .WarFactory and b.building_type != .Barracks) continue;
+                if (u.distanceToPoint(b.centerX(), b.centerY()) <= 130.0) {
+                    state.spawnParticle(u.x, u.y - 6, (state.nextRandFloat() - 0.5) * 18.0, -24.0, 4.0, 0.2, 0.96, 0.42, 0.55);
+                    break;
+                }
+            }
+        }
+    }
+
     // Combat system (units vs units, units vs buildings, defense turrets, projectiles)
     processCombat(state, dt);
 

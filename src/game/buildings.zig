@@ -282,6 +282,33 @@ pub const BuildingManager = struct {
         }
         return false;
     }
+
+    /// Classic C&C Generals base support: War Factories auto-repair nearby friendly vehicles,
+    /// Barracks heal nearby friendly infantry & workers. Returns count of units healed.
+    pub fn supportNearbyUnits(self: *const BuildingManager, unit_manager: *units.UnitManager, dt: f32) usize {
+        var healed_count: usize = 0;
+        const radius: f32 = 130.0;
+        for (self.buildings[0..self.count]) |b| {
+            if (!b.is_alive) continue;
+            if (b.building_type != .WarFactory and b.building_type != .Barracks) continue;
+            const cx = b.centerX();
+            const cy = b.centerY();
+
+            for (unit_manager.getUnits()) |*u| {
+                if (!u.is_alive or u.faction != b.faction or u.health >= u.max_health) continue;
+                const is_inf = u.unit_type == .Infantry or u.unit_type == .Worker;
+                if (b.building_type == .Barracks and !is_inf) continue;
+                if (b.building_type == .WarFactory and is_inf) continue;
+
+                if (u.distanceToPoint(cx, cy) <= radius) {
+                    const rate: f32 = if (b.building_type == .WarFactory) 24.0 else 16.0;
+                    u.health = @min(u.max_health, u.health + rate * dt);
+                    healed_count += 1;
+                }
+            }
+        }
+        return healed_count;
+    }
 };
 
 test "production queue preserves per-building indices and cancels cleanly" {
@@ -308,4 +335,21 @@ test "building power calculation reflects alive structures" {
     try std.testing.expect(bm.buildings[idx].takeDamage(9999));
     const p2 = bm.calculatePower(.USA);
     try std.testing.expectEqual(@as(i32, 10), p2.net);
+}
+
+test "war factory repairs nearby vehicles and barracks heals infantry" {
+    var bm = BuildingManager.init();
+    var um = units.UnitManager.init();
+    _ = bm.addBuilding(Building.create(100, 100, .WarFactory, .USA));
+    _ = bm.addBuilding(Building.create(300, 100, .Barracks, .USA));
+
+    const tank_idx = um.addUnit(units.Unit.create(200, 140, .USA, .Crusader)).?;
+    const inf_idx = um.addUnit(units.Unit.create(340, 180, .USA, .Infantry)).?;
+    um.units[tank_idx].health = 50;
+    um.units[inf_idx].health = 20;
+
+    const healed = bm.supportNearbyUnits(&um, 1.0);
+    try std.testing.expectEqual(@as(usize, 2), healed);
+    try std.testing.expect(um.units[tank_idx].health > 50);
+    try std.testing.expect(um.units[inf_idx].health > 20);
 }
