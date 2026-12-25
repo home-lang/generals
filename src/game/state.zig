@@ -253,6 +253,9 @@ pub const GameState = struct {
                 }
                 if (self.unit_manager.addUnit(new_unit)) |u_idx| {
                     return .{ .unit_idx = u_idx, .unit_type = completed.unit_type };
+                } else {
+                    // Army hit MAX_UNITS cap while item was training -> refund full cost!
+                    self.player_money += types.getUnitStats(completed.unit_type, self.player_faction).cost;
                 }
             }
         }
@@ -271,4 +274,29 @@ test "tech upgrades boost existing and newly trained units" {
     try std.testing.expect(gs.purchaseWeaponUpgrade());
     try std.testing.expectApproxEqAbs(before_hp * 1.25, gs.unit_manager.units[0].max_health, 0.1);
     try std.testing.expectApproxEqAbs(before_dmg * 1.25, gs.unit_manager.units[0].damage, 0.1);
+}
+
+test "completed production refunds cost if unit cap is reached" {
+    var gs = GameState.init();
+    gs.startSkirmishWithFaction(.USA);
+    // Find USA Barracks
+    var bks_idx: usize = 0;
+    for (gs.building_manager.getBuildings(), 0..) |b, i| {
+        if (b.is_alive and b.faction == .USA and b.building_type == .Barracks) {
+            bks_idx = i;
+            break;
+        }
+    }
+    const money_before = gs.player_money;
+    try std.testing.expect(gs.queueProduction(.Infantry, bks_idx));
+    const inf_cost = types.getUnitStats(.Infantry, .USA).cost;
+    try std.testing.expectEqual(money_before - inf_cost, gs.player_money);
+
+    // Fill remaining unit slots to MAX_UNITS cap
+    while (gs.unit_manager.addUnit(units.Unit.create(200, 200, .USA, .Infantry)) != null) {}
+    try std.testing.expect(!gs.unit_manager.hasCapacity());
+
+    // Completing queued infantry at cap should refund the full cost cleanly
+    try std.testing.expect(gs.updateProduction(10.0) == null);
+    try std.testing.expectEqual(money_before, gs.player_money);
 }

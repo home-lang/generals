@@ -1028,21 +1028,28 @@ const MainState = struct {
         }
     }
 
-    // Select units in a rectangle
+    // Smart combat-priority box select: if the box contains combat units, exclude workers/dozers!
     pub fn selectUnitsInRect(self: *MainState, x1: f32, y1: f32, x2: f32, y2: f32) void {
         const min_x = @min(x1, x2);
         const max_x = @max(x1, x2);
         const min_y = @min(y1, y2);
         const max_y = @max(y1, y2);
 
-        for (self.game_state.unit_manager.getUnits(), 0..) |*unit, i| {
-            if (!unit.is_alive) continue;
-            // Only select player's units
-            if (unit.faction != self.game_state.player_faction) continue;
+        var has_combat_in_box = false;
+        for (self.game_state.unit_manager.getUnits()) |*unit| {
+            if (!unit.is_alive or unit.faction != self.game_state.player_faction) continue;
+            if (unit.x >= min_x and unit.x <= max_x and unit.y >= min_y and unit.y <= max_y) {
+                if (unit.unit_type != .Worker) {
+                    has_combat_in_box = true;
+                    break;
+                }
+            }
+        }
 
-            if (unit.x >= min_x and unit.x <= max_x and
-                unit.y >= min_y and unit.y <= max_y)
-            {
+        for (self.game_state.unit_manager.getUnits(), 0..) |*unit, i| {
+            if (!unit.is_alive or unit.faction != self.game_state.player_faction) continue;
+            if (has_combat_in_box and unit.unit_type == .Worker) continue;
+            if (unit.x >= min_x and unit.x <= max_x and unit.y >= min_y and unit.y <= max_y) {
                 self.addToSelection(i);
             }
         }
@@ -2659,10 +2666,37 @@ fn updateConstruction(state: *MainState, dt: f32) void {
     // Update construction sites
     if (state.construction_manager.updateWithBoost(dt, speed_mults[0..state.construction_manager.count])) |completed_idx| {
         if (state.construction_manager.getSite(completed_idx)) |site| {
-            _ = state.game_state.building_manager.addBuilding(
+            const new_bld_idx = state.game_state.building_manager.addBuilding(
                 game.Building.create(site.x, site.y, site.building_type, site.faction),
             );
             state.rebuildNavGrid();
+            // Auto-rebalance friendly workers to use a closer newly built Supply Center!
+            if (site.building_type == .SupplyCenter and new_bld_idx != null) {
+                if (state.game_state.building_manager.getBuildingConst(new_bld_idx.?)) |new_sc| {
+                    const sc_x = new_sc.centerX();
+                    const sc_y = new_sc.centerY();
+                    for (state.game_state.unit_manager.getUnits(), 0..) |*u, u_idx| {
+                        if (!u.is_alive or u.faction != site.faction or u.unit_type != .Worker) continue;
+                        if (state.worker_manager.getWorkerData(u_idx)) |wd| {
+                            if (wd.state == .Building) continue;
+                            const ref_x: f32 = if (wd.target_pile) |pi| (if (state.supply_manager.getPile(pi)) |p| p.x else u.x) else u.x;
+                            const ref_y: f32 = if (wd.target_pile) |pi| (if (state.supply_manager.getPile(pi)) |p| p.y else u.y) else u.y;
+                            const new_d2 = (sc_x - ref_x) * (sc_x - ref_x) + (sc_y - ref_y) * (sc_y - ref_y);
+                            var old_d2: f32 = 1e12;
+                            if (wd.target_building) |old_bi| {
+                                if (state.game_state.building_manager.getBuildingConst(old_bi)) |ob| {
+                                    if (ob.is_alive) {
+                                        old_d2 = (ob.centerX() - ref_x) * (ob.centerX() - ref_x) + (ob.centerY() - ref_y) * (ob.centerY() - ref_y);
+                                    }
+                                }
+                            }
+                            if (new_d2 < old_d2) {
+                                wd.target_building = new_bld_idx.?;
+                            }
+                        }
+                    }
+                }
+            }
             if (site.faction == state.game_state.player_faction) {
                 state.notifyEva("CONSTRUCTION COMPLETE", false);
                 playAudioCue(.ConstructionComplete, site.faction);
