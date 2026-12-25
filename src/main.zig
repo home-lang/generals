@@ -3237,7 +3237,33 @@ fn renderMainMenu(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const 
             state.current_mouse_y >= mp_y and state.current_mouse_y <= mp_y + mp_h;
         sprite_renderer_draw_rect(renderer, ctx, bx - 2, mp_y - 2, mp_w + 4, mp_h + 4, if (selected) 0.28 else 0.32, if (selected) 0.85 else 0.38, if (selected) 0.96 else 0.46, if (selected or hovered) 0.95 else 0.5);
         sprite_renderer_draw_rect(renderer, ctx, bx, mp_y, mp_w, mp_h, if (selected) 0.14 else 0.1, if (selected) 0.22 else 0.12, if (selected) 0.28 else 0.16, 1.0);
-        drawTextCentered(renderer, ctx, bx + mp_w * 0.5, mp_y + 11, mp.label(), 1.45, if (selected) 0.4 else 0.78, if (selected) 0.95 else 0.82, if (selected) 1.0 else 0.88, 1.0);
+        // Mini tactical map thumbnail on the left side of each map pill!
+        const tx = bx + 5;
+        const ty = mp_y + 5;
+        const tw: f32 = 30;
+        const th: f32 = 24;
+        switch (mp) {
+            .DesertFury => {
+                sprite_renderer_draw_rect(renderer, ctx, tx, ty, tw, th, 0.6, 0.52, 0.34, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 8, ty + 6, 5, 4, 0.45, 0.34, 0.22, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 18, ty + 14, 5, 4, 0.45, 0.34, 0.22, 1.0);
+            },
+            .TwinRivers => {
+                sprite_renderer_draw_rect(renderer, ctx, tx, ty, tw, th, 0.28, 0.45, 0.24, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 13, ty, 4, th, 0.14, 0.48, 0.78, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 12, ty + 4, 6, 2, 0.76, 0.72, 0.52, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 12, ty + 11, 6, 2, 0.76, 0.72, 0.52, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 12, ty + 18, 6, 2, 0.76, 0.72, 0.52, 1.0);
+            },
+            .UrbanFortress => {
+                sprite_renderer_draw_rect(renderer, ctx, tx, ty, tw, th, 0.35, 0.36, 0.4, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx, ty + 10, tw, 4, 0.2, 0.21, 0.23, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 13, ty, 4, th, 0.2, 0.21, 0.23, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 5, ty + 3, 5, 4, 0.48, 0.5, 0.55, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 20, ty + 17, 5, 4, 0.48, 0.5, 0.55, 1.0);
+            },
+        }
+        drawTextCentered(renderer, ctx, bx + 40 + (mp_w - 44) * 0.5, mp_y + 12, mp.label(), 1.25, if (selected) 0.4 else 0.78, if (selected) 0.95 else 0.82, if (selected) 1.0 else 0.88, 1.0);
     }
 
     // Victory Condition Toggle
@@ -4637,6 +4663,27 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
             var cd2: [16]u8 = undefined;
             const cd2_str = std.fmt.bufPrint(&cd2, "{d:.0}S", .{@ceil(state.powers.strike_cooldown)}) catch "";
             drawTextCentered(renderer, ctx, st_x + pwr_w * 0.5, pwr_y + 66, cd2_str, 1.25, 0.95, 0.65, 0.25, 1.0);
+        }
+
+        // Hover tooltip for Generals Powers buttons!
+        if (state.current_mouse_y >= pwr_y and state.current_mouse_y <= pwr_y + 88) {
+            var ptip: ?[]const u8 = null;
+            if (state.current_mouse_x >= pwr_x and state.current_mouse_x <= pwr_x + pwr_w) {
+                ptip = "SPY SATELLITE [V]: REVEAL FOG IN TARGET ZONE FOR 15S";
+            } else if (state.current_mouse_x >= st_x and state.current_mouse_x <= st_x + pwr_w) {
+                ptip = switch (state.game_state.player_faction) {
+                    .USA => "PARTICLE CANNON [B]: SWEEPING ORBITAL LASER BEAM",
+                    .China => "NUKE BARRAGE [B]: DEVASTATING NUCLEAR ARTILLERY STRIKE",
+                    .GLA => "SCUD AMBUSH [B]: SCUD BLAST + 4 VETERAN REBELS",
+                };
+            }
+            if (ptip) |tip| {
+                const tw = font.measureWidth(tip, 1.35) + 18.0;
+                const tx = std.math.clamp(pwr_x + pwr_w - tw * 0.5, 16.0, vw - tw - 16.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx, vh - 130, tw, 22, 0.06, 0.08, 0.12, 0.94);
+                sprite_renderer_draw_rect(renderer, ctx, tx, vh - 130, tw, 2, 0.35, 0.88, 1.0, 0.95);
+                drawText(renderer, ctx, tx + 9, vh - 124, tip, 1.35, 0.95, 0.96, 0.98, 1.0);
+            }
         }
     }
 
