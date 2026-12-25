@@ -8,22 +8,32 @@ pub const Preferences = struct {
     difficulty: types.Difficulty = .Normal,
     map: types.MapType = .DesertFury,
     victory_mode: victory.VictoryCondition = .DestroyAllEnemyCommandCenters,
+    enemy_count: u8 = 2, // 1 = 1v1 Duel, 2 = 1v1v1 FFA
     fog_enabled: bool = true,
     muted: bool = false,
     volume_pct: u8 = 100,
+    wins: u32 = 0,
+    losses: u32 = 0,
+    total_kills: u32 = 0,
+    best_win_sec: u32 = 0,
 
     pub fn serialize(self: *const Preferences, buf: []u8) []const u8 {
         return std.fmt.bufPrint(
             buf,
-            "faction={d}\ndifficulty={d}\nmap={d}\nvictory={d}\nfog={d}\nmuted={d}\nvolume={d}\n",
+            "faction={d}\ndifficulty={d}\nmap={d}\nvictory={d}\nenemies={d}\nfog={d}\nmuted={d}\nvolume={d}\nwins={d}\nlosses={d}\nkills={d}\nbest_win={d}\n",
             .{
                 @intFromEnum(self.faction),
                 @intFromEnum(self.difficulty),
                 @intFromEnum(self.map),
                 @intFromEnum(self.victory_mode),
+                std.math.clamp(self.enemy_count, 1, 2),
                 @as(u8, @intFromBool(self.fog_enabled)),
                 @as(u8, @intFromBool(self.muted)),
                 std.math.clamp(self.volume_pct, 0, 100),
+                self.wins,
+                self.losses,
+                self.total_kills,
+                self.best_win_sec,
             },
         ) catch "";
     }
@@ -67,12 +77,22 @@ pub const Preferences = struct {
                     2 => .DestroyAllEnemyUnits,
                     else => prefs.victory_mode,
                 };
+            } else if (std.mem.eql(u8, key, "enemies")) {
+                prefs.enemy_count = if (val <= 1) 1 else 2;
             } else if (std.mem.eql(u8, key, "fog")) {
                 prefs.fog_enabled = val != 0;
             } else if (std.mem.eql(u8, key, "muted")) {
                 prefs.muted = val != 0;
             } else if (std.mem.eql(u8, key, "volume")) {
                 prefs.volume_pct = @intCast(@min(val, 100));
+            } else if (std.mem.eql(u8, key, "wins")) {
+                prefs.wins = val;
+            } else if (std.mem.eql(u8, key, "losses")) {
+                prefs.losses = val;
+            } else if (std.mem.eql(u8, key, "kills")) {
+                prefs.total_kills = val;
+            } else if (std.mem.eql(u8, key, "best_win")) {
+                prefs.best_win_sec = val;
             }
         }
         return prefs;
@@ -130,9 +150,14 @@ test "preferences serialize and parse roundtrip cleanly" {
         .difficulty = .Hard,
         .map = .TwinRivers,
         .victory_mode = .DestroyAllEnemyBuildings,
+        .enemy_count = 1,
         .fog_enabled = false,
         .muted = true,
         .volume_pct = 65,
+        .wins = 4,
+        .losses = 1,
+        .total_kills = 185,
+        .best_win_sec = 248,
     };
     var buf: [256]u8 = undefined;
     const text = orig.serialize(&buf);
@@ -141,7 +166,12 @@ test "preferences serialize and parse roundtrip cleanly" {
     try std.testing.expectEqual(orig.difficulty, parsed.difficulty);
     try std.testing.expectEqual(orig.map, parsed.map);
     try std.testing.expectEqual(orig.victory_mode, parsed.victory_mode);
+    try std.testing.expectEqual(orig.enemy_count, parsed.enemy_count);
     try std.testing.expectEqual(orig.fog_enabled, parsed.fog_enabled);
     try std.testing.expectEqual(orig.muted, parsed.muted);
     try std.testing.expectEqual(orig.volume_pct, parsed.volume_pct);
+    try std.testing.expectEqual(orig.wins, parsed.wins);
+    try std.testing.expectEqual(orig.losses, parsed.losses);
+    try std.testing.expectEqual(orig.total_kills, parsed.total_kills);
+    try std.testing.expectEqual(orig.best_win_sec, parsed.best_win_sec);
 }

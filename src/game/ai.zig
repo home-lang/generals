@@ -26,6 +26,8 @@ pub const AIController = struct {
     oil_timer: f32,
     max_army: usize,
     build_step: u32,
+    wave_count: u32,
+    preferred_target_faction: ?types.Faction,
     armor_upgraded: bool,
     weapon_upgraded: bool,
     last_attack_target_x: f32,
@@ -49,6 +51,8 @@ pub const AIController = struct {
                 .oil_timer = 32.0,
                 .max_army = 6,
                 .build_step = 0,
+                .wave_count = 0,
+                .preferred_target_faction = null,
                 .armor_upgraded = false,
                 .weapon_upgraded = false,
                 .last_attack_target_x = 0,
@@ -66,6 +70,8 @@ pub const AIController = struct {
                 .oil_timer = 22.0,
                 .max_army = 10,
                 .build_step = 0,
+                .wave_count = 0,
+                .preferred_target_faction = null,
                 .armor_upgraded = false,
                 .weapon_upgraded = false,
                 .last_attack_target_x = 0,
@@ -83,6 +89,8 @@ pub const AIController = struct {
                 .oil_timer = 15.0,
                 .max_army = 15,
                 .build_step = 0,
+                .wave_count = 0,
+                .preferred_target_faction = null,
                 .armor_upgraded = false,
                 .weapon_upgraded = false,
                 .last_attack_target_x = 0,
@@ -459,23 +467,45 @@ pub const AIController = struct {
     ) void {
         const base = self.getBaseCenter(building_manager);
 
-        // Find nearest enemy Command Center first, otherwise nearest enemy building, otherwise nearest enemy unit
+        // Find target: alternate between preferred faction (player) and nearest rival in FFA so player always sees action!
+        self.wave_count +%= 1;
+        const focus_preferred = self.preferred_target_faction != null and (self.wave_count % 2 == 1);
         var found_target = false;
         var target_x: f32 = types.WORLD_WIDTH * 0.5;
         var target_y: f32 = types.WORLD_HEIGHT * 0.5;
         var best_dist: f32 = 1e9;
 
-        // Priority 1: Enemy Command Center
-        for (building_manager.buildings[0..building_manager.count]) |b| {
-            if (!b.is_alive or b.faction == self.faction or b.building_type != .CommandCenter) continue;
-            const dx = b.centerX() - base.x;
-            const dy = b.centerY() - base.y;
-            const d = dx * dx + dy * dy;
-            if (d < best_dist) {
-                best_dist = d;
-                target_x = b.centerX();
-                target_y = b.centerY();
-                found_target = true;
+        // Priority 0: On odd waves in FFA, prioritize preferred_target_faction (player) Command Center/base!
+        if (focus_preferred) {
+            const pref = self.preferred_target_faction.?;
+            for (building_manager.buildings[0..building_manager.count]) |b| {
+                if (!b.is_alive or b.faction != pref) continue;
+                const weight: f32 = if (b.building_type == .CommandCenter) 0.25 else 1.0;
+                const dx = b.centerX() - base.x;
+                const dy = b.centerY() - base.y;
+                const d = (dx * dx + dy * dy) * weight;
+                if (d < best_dist) {
+                    best_dist = d;
+                    target_x = b.centerX();
+                    target_y = b.centerY();
+                    found_target = true;
+                }
+            }
+        }
+
+        // Priority 1: Nearest enemy Command Center
+        if (!found_target) {
+            for (building_manager.buildings[0..building_manager.count]) |b| {
+                if (!b.is_alive or b.faction == self.faction or b.building_type != .CommandCenter) continue;
+                const dx = b.centerX() - base.x;
+                const dy = b.centerY() - base.y;
+                const d = dx * dx + dy * dy;
+                if (d < best_dist) {
+                    best_dist = d;
+                    target_x = b.centerX();
+                    target_y = b.centerY();
+                    found_target = true;
+                }
             }
         }
 

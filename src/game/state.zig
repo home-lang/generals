@@ -59,6 +59,10 @@ pub const GameState = struct {
     }
 
     pub fn startSkirmishWithFaction(self: *GameState, faction: types.Faction) void {
+        self.startSkirmishWithOptions(faction, 2);
+    }
+
+    pub fn startSkirmishWithOptions(self: *GameState, faction: types.Faction, enemy_count: u8) void {
         self.game_mode = .Skirmish;
         self.player_faction = faction;
         self.camera_x = 0;
@@ -75,11 +79,13 @@ pub const GameState = struct {
         self.selected_unit_index = null;
         self.selected_building_index = null;
 
-        // Setup player base in top-left and the two enemy factions in bottom-right and top-right
+        // Setup player base in top-left and 1 (1v1 Duel) or 2 (1v1v1 FFA) enemy bases
         self.setupFactionBase(faction, 120, 140, true);
         const enemies = getEnemyFactions(faction);
         self.setupFactionBase(enemies[0], 1580, 1020, false);
-        self.setupFactionBase(enemies[1], 1580, 140, false);
+        if (enemy_count >= 2) {
+            self.setupFactionBase(enemies[1], 1580, 140, false);
+        }
 
         self.player_power = self.building_manager.calculatePower(faction).net;
     }

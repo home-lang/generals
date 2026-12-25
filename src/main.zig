@@ -490,17 +490,23 @@ const MainState = struct {
     attack_move_mode: bool,
     show_intel_overlay: bool,
 
-    // Main menu & match stats
+    // Main menu, career stats & match stats
     in_main_menu: bool,
     menu_faction: game.Faction,
     menu_difficulty: game.Difficulty,
     menu_map: game.MapType,
     menu_victory_mode: game.VictoryCondition,
+    menu_enemy_count: u8,
+    active_enemy_count: u8,
     current_map: game.MapType,
     match_time: f32,
     units_trained: u32,
     enemies_destroyed: u32,
     buildings_destroyed: u32,
+    career_wins: u32,
+    career_losses: u32,
+    career_kills: u32,
+    career_best_sec: u32,
 
     // EVA notification ticker & audio state
     eva_message: []const u8,
@@ -602,11 +608,17 @@ const MainState = struct {
             .menu_difficulty = .Normal,
             .menu_map = .DesertFury,
             .menu_victory_mode = .DestroyAllEnemyCommandCenters,
+            .menu_enemy_count = 2,
+            .active_enemy_count = 2,
             .current_map = .DesertFury,
             .match_time = 0,
             .units_trained = 0,
             .enemies_destroyed = 0,
             .buildings_destroyed = 0,
+            .career_wins = 0,
+            .career_losses = 0,
+            .career_kills = 0,
+            .career_best_sec = 0,
             .eva_message = "",
             .eva_timer = 0,
             .eva_is_alert = false,
@@ -660,8 +672,9 @@ const MainState = struct {
     pub fn setupMatch(self: *MainState, faction: game.Faction, difficulty: game.Difficulty) void {
         self.difficulty = difficulty;
         self.current_map = self.menu_map;
+        self.active_enemy_count = self.menu_enemy_count;
         self.game_state = game.GameState.init();
-        self.game_state.startSkirmishWithFaction(faction);
+        self.game_state.startSkirmishWithOptions(faction, self.active_enemy_count);
         self.rebuildNavGrid();
 
         // Reset visual effects & combat
@@ -710,6 +723,7 @@ const MainState = struct {
         };
         for (0..2) |i| {
             self.ai_enemies[i] = game.AIController.initWithDifficulty(enemies[i], difficulty);
+            self.ai_enemies[i].preferred_target_faction = faction;
             self.ai_money[i] = start_money;
             self.ai_production[i] = game.ProductionQueue.init();
         }
@@ -734,8 +748,10 @@ const MainState = struct {
         if (self.game_state.unit_manager.addUnit(game.Unit.create(1430, 1105, enemies[0], .Worker))) |idx| {
             _ = self.worker_manager.registerWorker(idx);
         }
-        if (self.game_state.unit_manager.addUnit(game.Unit.create(1430, 345, enemies[1], .Worker))) |idx| {
-            _ = self.worker_manager.registerWorker(idx);
+        if (self.active_enemy_count >= 2) {
+            if (self.game_state.unit_manager.addUnit(game.Unit.create(1430, 345, enemies[1], .Worker))) |idx| {
+                _ = self.worker_manager.registerWorker(idx);
+            }
         }
 
         self.construction_manager = game.ConstructionManager.init();
@@ -776,9 +792,14 @@ const MainState = struct {
             .difficulty = self.menu_difficulty,
             .map = self.menu_map,
             .victory_mode = self.menu_victory_mode,
+            .enemy_count = self.menu_enemy_count,
             .fog_enabled = macos_window_show_fog_of_war(),
             .muted = macos_audio_is_muted(),
             .volume_pct = vol_pct,
+            .wins = self.career_wins,
+            .losses = self.career_losses,
+            .total_kills = self.career_kills,
+            .best_win_sec = self.career_best_sec,
         };
         p.save();
     }
@@ -1379,13 +1400,19 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                     playAudioCue(.UnitSelect, state.menu_faction);
                 }
             }
-            // Victory Mode toggle pills: COMMAND CTRS vs TOTAL WAR
+            // Match Size & Victory Mode toggle pills (4 compact pills on cy + 144)
             const vm_y = cy + 144;
             if (mouse_y >= vm_y and mouse_y <= vm_y + 30) {
-                if (mouse_x >= cx - 210 and mouse_x <= cx - 10) {
+                if (mouse_x >= cx - 280 and mouse_x <= cx - 148) {
+                    state.menu_enemy_count = 1;
+                    playAudioCue(.UnitSelect, state.menu_faction);
+                } else if (mouse_x >= cx - 140 and mouse_x <= cx - 8) {
+                    state.menu_enemy_count = 2;
+                    playAudioCue(.UnitSelect, state.menu_faction);
+                } else if (mouse_x >= cx + 8 and mouse_x <= cx + 140) {
                     state.menu_victory_mode = .DestroyAllEnemyCommandCenters;
                     playAudioCue(.UnitSelect, state.menu_faction);
-                } else if (mouse_x >= cx + 10 and mouse_x <= cx + 210) {
+                } else if (mouse_x >= cx + 148 and mouse_x <= cx + 280) {
                     state.menu_victory_mode = .DestroyAllEnemyBuildings;
                     playAudioCue(.UnitSelect, state.menu_faction);
                 }
@@ -2284,10 +2311,11 @@ fn updateGame(state: *MainState, dt: f32) void {
         playAudioCue(.UnitReady, state.game_state.player_faction);
     }
 
-    // Update AI production queues & AI controllers (with map obstacle awareness, Oil Derricks & A* nav!)
+    // Update AI production queues & active AI controllers (1v1 Duel or 1v1v1 FFA!)
     updateAIProduction(state, dt);
     var ai_built_any = false;
-    for (0..2) |i| {
+    const ai_n: usize = @min(2, state.active_enemy_count);
+    for (0..ai_n) |i| {
         if (state.ai_enemies[i].updateWithContext(
             dt,
             state.current_map,
@@ -2385,10 +2413,21 @@ fn updateGame(state: *MainState, dt: f32) void {
         }
     }
 
-    // Update victory conditions & end music
+    // Update victory conditions, career stats & end music
     state.victory_checker.update(dt, &state.game_state.building_manager, &state.game_state.unit_manager, state.game_state.player_faction);
     if (state.victory_checker.isGameOver() and !state.played_end_music) {
         state.played_end_music = true;
+        state.career_kills +|= state.enemies_destroyed;
+        if (state.victory_checker.isVictory()) {
+            state.career_wins +|= 1;
+            const elapsed: u32 = @max(1, @as(u32, @intFromFloat(state.match_time)));
+            if (state.career_best_sec == 0 or elapsed < state.career_best_sec) {
+                state.career_best_sec = elapsed;
+            }
+        } else {
+            state.career_losses +|= 1;
+        }
+        state.savePreferences();
         playEndMusic(state.game_state.player_faction, state.victory_checker.isVictory());
     }
 
@@ -3311,10 +3350,29 @@ fn renderMainMenu(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const 
     sprite_renderer_draw_rect(renderer, ctx, 0, 0, vw, 6, 0.92, 0.72, 0.14, 1.0);
     sprite_renderer_draw_rect(renderer, ctx, 0, vh - 6, vw, 6, 0.92, 0.72, 0.14, 1.0);
 
-    // Title Banner
-    drawTextCentered(renderer, ctx, cx, cy - 255, "COMMAND & CONQUER", 2.5, 0.85, 0.88, 0.92, 0.9);
-    drawTextCentered(renderer, ctx, cx, cy - 222, "GENERALS: ZERO HOUR", 4.0, 0.96, 0.76, 0.16, 1.0);
-    drawTextCentered(renderer, ctx, cx, cy - 178, "SKIRMISH COMMAND CENTER", 1.8, 0.55, 0.68, 0.82, 0.95);
+    // Title Banner & Career Record
+    drawTextCentered(renderer, ctx, cx, cy - 262, "COMMAND & CONQUER", 2.4, 0.85, 0.88, 0.92, 0.9);
+    drawTextCentered(renderer, ctx, cx, cy - 230, "GENERALS: ZERO HOUR", 3.9, 0.96, 0.76, 0.16, 1.0);
+    if (state.career_wins + state.career_losses > 0) {
+        var crbuf: [84]u8 = undefined;
+        const crstr = if (state.career_best_sec > 0)
+            std.fmt.bufPrint(&crbuf, "CAREER: {d}W-{d}L  |  KILLS: {d}  |  BEST WIN: {d:0>2}:{d:0>2}", .{
+                state.career_wins,
+                state.career_losses,
+                state.career_kills,
+                state.career_best_sec / 60,
+                state.career_best_sec % 60,
+            }) catch "SKIRMISH COMMAND CENTER"
+        else
+            std.fmt.bufPrint(&crbuf, "CAREER: {d}W-{d}L  |  KILLS: {d}", .{
+                state.career_wins,
+                state.career_losses,
+                state.career_kills,
+            }) catch "SKIRMISH COMMAND CENTER";
+        drawTextCentered(renderer, ctx, cx, cy - 182, crstr, 1.45, 0.65, 0.86, 0.96, 0.96);
+    } else {
+        drawTextCentered(renderer, ctx, cx, cy - 182, "SKIRMISH COMMAND CENTER", 1.75, 0.55, 0.68, 0.82, 0.95);
+    }
 
     // Faction Selection Section
     drawTextCentered(renderer, ctx, cx, cy - 142, "SELECT YOUR FACTION", 1.8, 0.82, 0.85, 0.9, 1.0);
@@ -3413,13 +3471,18 @@ fn renderMainMenu(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const 
         drawTextCentered(renderer, ctx, bx + 40 + (mp_w - 44) * 0.5, mp_y + 12, mp.label(), 1.25, if (selected) 0.4 else 0.78, if (selected) 0.95 else 0.82, if (selected) 1.0 else 0.88, 1.0);
     }
 
-    // Victory Condition Toggle
+    // Match Size (1v1 Duel vs 1v1v1 FFA) & Victory Condition Toggle
     const vm_y = cy + 144;
+    const is_duel = state.menu_enemy_count == 1;
     const is_hq = state.menu_victory_mode == .DestroyAllEnemyCommandCenters;
-    sprite_renderer_draw_rect(renderer, ctx, cx - 210, vm_y, 200, 30, if (is_hq) 0.25 else 0.11, if (is_hq) 0.32 else 0.13, if (is_hq) 0.42 else 0.17, 1.0);
-    drawTextCentered(renderer, ctx, cx - 110, vm_y + 10, "MODE: HQ DESTROY", 1.25, if (is_hq) 0.98 else 0.68, if (is_hq) 0.85 else 0.72, if (is_hq) 0.3 else 0.78, 1.0);
-    sprite_renderer_draw_rect(renderer, ctx, cx + 10, vm_y, 200, 30, if (!is_hq) 0.45 else 0.11, if (!is_hq) 0.18 else 0.13, if (!is_hq) 0.18 else 0.17, 1.0);
-    drawTextCentered(renderer, ctx, cx + 110, vm_y + 10, "MODE: TOTAL WAR", 1.25, if (!is_hq) 1.0 else 0.68, if (!is_hq) 0.65 else 0.72, if (!is_hq) 0.35 else 0.78, 1.0);
+    sprite_renderer_draw_rect(renderer, ctx, cx - 280, vm_y, 132, 30, if (is_duel) 0.18 else 0.11, if (is_duel) 0.36 else 0.13, if (is_duel) 0.24 else 0.17, 1.0);
+    drawTextCentered(renderer, ctx, cx - 214, vm_y + 10, "1V1 DUEL", 1.25, if (is_duel) 0.4 else 0.68, if (is_duel) 1.0 else 0.72, if (is_duel) 0.55 else 0.78, 1.0);
+    sprite_renderer_draw_rect(renderer, ctx, cx - 140, vm_y, 132, 30, if (!is_duel) 0.22 else 0.11, if (!is_duel) 0.32 else 0.13, if (!is_duel) 0.48 else 0.17, 1.0);
+    drawTextCentered(renderer, ctx, cx - 74, vm_y + 10, "1V1V1 FFA", 1.25, if (!is_duel) 0.45 else 0.68, if (!is_duel) 0.9 else 0.72, if (!is_duel) 1.0 else 0.78, 1.0);
+    sprite_renderer_draw_rect(renderer, ctx, cx + 8, vm_y, 132, 30, if (is_hq) 0.28 else 0.11, if (is_hq) 0.3 else 0.13, if (is_hq) 0.38 else 0.17, 1.0);
+    drawTextCentered(renderer, ctx, cx + 74, vm_y + 10, "HQ DESTROY", 1.2, if (is_hq) 0.98 else 0.68, if (is_hq) 0.85 else 0.72, if (is_hq) 0.3 else 0.78, 1.0);
+    sprite_renderer_draw_rect(renderer, ctx, cx + 148, vm_y, 132, 30, if (!is_hq) 0.45 else 0.11, if (!is_hq) 0.18 else 0.13, if (!is_hq) 0.18 else 0.17, 1.0);
+    drawTextCentered(renderer, ctx, cx + 214, vm_y + 10, "TOTAL WAR", 1.2, if (!is_hq) 1.0 else 0.68, if (!is_hq) 0.65 else 0.72, if (!is_hq) 0.35 else 0.78, 1.0);
 
     // Launch Button
     const launch_w: f32 = 280;
@@ -4616,7 +4679,9 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
 
     // Right side status: clickable INTEL, PAUSE, SFX & SPEED/TIMER pills + active foe count
     var active_foes: usize = 0;
-    for (state.ai_enemies) |ai_c| {
+    const foe_n: usize = @min(2, state.active_enemy_count);
+    for (0..foe_n) |ai_i| {
+        const ai_c = state.ai_enemies[ai_i];
         for (state.game_state.building_manager.buildings[0..state.game_state.building_manager.count]) |b| {
             if (!b.is_alive or b.faction != ai_c.faction) continue;
             if (state.victory_checker.victory_condition == .DestroyAllEnemyCommandCenters and b.building_type != .CommandCenter) continue;
@@ -5315,6 +5380,11 @@ pub fn main() !void {
     state.menu_difficulty = saved_prefs.difficulty;
     state.menu_map = saved_prefs.map;
     state.menu_victory_mode = saved_prefs.victory_mode;
+    state.menu_enemy_count = saved_prefs.enemy_count;
+    state.career_wins = saved_prefs.wins;
+    state.career_losses = saved_prefs.losses;
+    state.career_kills = saved_prefs.total_kills;
+    state.career_best_sec = saved_prefs.best_win_sec;
     macos_window_set_fog_of_war(saved_prefs.fog_enabled);
     macos_audio_set_master_volume(@as(f32, @floatFromInt(saved_prefs.volume_pct)) / 100.0);
     macos_audio_set_muted(saved_prefs.muted);
