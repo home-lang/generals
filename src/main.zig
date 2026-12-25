@@ -396,6 +396,10 @@ const MainState = struct {
     minimap_ping: MinimapPing,
     ai_strike: IncomingStrike,
     ai_strike_cooldown: f32,
+    shake_timer: f32,
+    shake_intensity: f32,
+    shake_offset_x: f32,
+    shake_offset_y: f32,
     rng_seed: u32,
 
     // Combat system (projectiles, building combat, turrets, counters)
@@ -494,6 +498,10 @@ const MainState = struct {
             .minimap_ping = .{ .x = 0, .y = 0, .timer = 0, .is_active = false },
             .ai_strike = .{ .x = 0, .y = 0, .radius = 105, .countdown = 0, .source_faction = .China, .is_active = false },
             .ai_strike_cooldown = 75.0,
+            .shake_timer = 0,
+            .shake_intensity = 0,
+            .shake_offset_x = 0,
+            .shake_offset_y = 0,
             .rng_seed = 0x1337C0DE,
             .combat_system = game.CombatSystem.init(),
             .attack_move_mode = false,
@@ -570,6 +578,10 @@ const MainState = struct {
         self.minimap_ping = .{ .x = 0, .y = 0, .timer = 0, .is_active = false };
         self.ai_strike = .{ .x = 0, .y = 0, .radius = 105, .countdown = 0, .source_faction = .China, .is_active = false };
         self.ai_strike_cooldown = 75.0;
+        self.shake_timer = 0;
+        self.shake_intensity = 0;
+        self.shake_offset_x = 0;
+        self.shake_offset_y = 0;
         self.combat_system = game.CombatSystem.init();
         self.attack_move_mode = false;
         self.show_intel_overlay = false;
@@ -662,11 +674,19 @@ const MainState = struct {
     }
 
     pub fn worldToScreenX(self: *const MainState, wx: f32) f32 {
-        return wx - self.game_state.camera_x;
+        return wx - self.game_state.camera_x + self.shake_offset_x;
     }
 
     pub fn worldToScreenY(self: *const MainState, wy: f32) f32 {
-        return wy - self.game_state.camera_y;
+        return wy - self.game_state.camera_y + self.shake_offset_y;
+    }
+
+    pub fn triggerShake(self: *MainState, world_x: f32, world_y: f32, intensity: f32, duration: f32) void {
+        const sx = world_x - self.game_state.camera_x;
+        const sy = world_y - self.game_state.camera_y;
+        if (sx < -250 or sx > self.viewport_w + 250 or sy < -250 or sy > self.viewport_h + 250) return;
+        self.shake_intensity = @max(self.shake_intensity, intensity);
+        self.shake_timer = @max(self.shake_timer, duration);
     }
 
     pub fn centerOnCommandCenter(self: *MainState) void {
@@ -1952,6 +1972,7 @@ fn updateGame(state: *MainState, dt: f32) void {
     if (state.powers.update(dt, &state.game_state.unit_manager, &state.game_state.building_manager)) |ev| {
         state.addExplosion(ev.x, ev.y, ev.radius * 0.85);
         state.addCrater(ev.x, ev.y, ev.radius * 0.45);
+        state.triggerShake(ev.x, ev.y, 7.0, 0.28);
         playAudioCue(.SuperweaponImpact, state.game_state.player_faction);
         state.enemies_destroyed += ev.kills;
         state.buildings_destroyed += ev.buildings_razed;
@@ -2046,6 +2067,17 @@ fn updateGame(state: *MainState, dt: f32) void {
         state.minimap_ping.timer -= dt;
         if (state.minimap_ping.timer <= 0) state.minimap_ping.is_active = false;
     }
+    if (state.shake_timer > 0) {
+        state.shake_timer = @max(0.0, state.shake_timer - dt);
+        const damp = @min(1.0, state.shake_timer * 3.5);
+        state.shake_offset_x = (state.nextRandFloat() * 2.0 - 1.0) * state.shake_intensity * damp;
+        state.shake_offset_y = (state.nextRandFloat() * 2.0 - 1.0) * state.shake_intensity * damp;
+        if (state.shake_timer <= 0) {
+            state.shake_intensity = 0;
+            state.shake_offset_x = 0;
+            state.shake_offset_y = 0;
+        }
+    }
     if (state.eva_timer > 0) {
         state.eva_timer = @max(0.0, state.eva_timer - dt);
     }
@@ -2063,7 +2095,9 @@ fn updateHardAIStrike(state: *MainState, dt: f32) void {
             state.ai_strike.is_active = false;
             const st = state.ai_strike;
             state.addExplosion(st.x, st.y, st.radius);
+            state.addCrater(st.x, st.y, st.radius * 0.55);
             state.spawnExplosionBurst(st.x, st.y, 32);
+            state.triggerShake(st.x, st.y, 8.0, 0.35);
             playAudioCue(.SuperweaponImpact, state.game_state.player_faction);
 
             for (state.game_state.unit_manager.getUnits()) |*u| {
@@ -2234,7 +2268,11 @@ fn updateWorkers(state: *MainState, dt: f32) void {
                     if (worker.harvest_timer <= 0) {
                         if (worker.target_pile) |pile_idx| {
                             if (state.supply_manager.getPile(pile_idx)) |pile| {
+                                const was_depleted = pile.is_depleted;
                                 const harvested = pile.harvest(worker.max_carry);
+                                if (!was_depleted and pile.is_depleted and unit.faction == state.game_state.player_faction) {
+                                    state.notifyEva("SUPPLY PILE DEPLETED - EXPAND OR CAPTURE OIL!", true);
+                                }
                                 worker.carried_resources = harvested;
                                 if (worker.target_building == null) {
                                     worker.target_building = findDropoffBuilding(state, unit.faction, unit.x, unit.y);
@@ -2474,6 +2512,7 @@ fn processCombat(state: *MainState, dt: f32) void {
                 state.addCrater(ev.x, ev.y, ev.radius * 0.65);
                 if (visible) {
                     state.spawnExplosionBurst(ev.x, ev.y, 26);
+                    state.triggerShake(ev.x, ev.y, 6.0, 0.25);
                     playAudioCue(.BuildingDestroyed, state.game_state.player_faction);
                 }
                 if (ev.faction == state.game_state.player_faction) {
