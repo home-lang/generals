@@ -115,6 +115,9 @@ extern fn macos_audio_shutdown() void;
 
 const AudioCue = enum {
     WeaponFire,
+    WeaponShell,
+    WeaponRocket,
+    WeaponLaser,
     Explosion,
     BuildingDestroyed,
     UnitReady,
@@ -131,6 +134,10 @@ const AudioCue = enum {
     AirRaid,
     SuperweaponImpact,
     RadarPing,
+    InsufficientFunds,
+    UpgradeComplete,
+    BuildingCaptured,
+    CashCrate,
 };
 
 var g_voice_cycle: u32 = 0;
@@ -165,9 +172,32 @@ fn playEndMusic(faction: game.Faction, victory: bool) void {
 
 fn playAudioCue(cue: AudioCue, faction: game.Faction) void {
     switch (cue) {
-        .WeaponFire => macos_audio_play_wav("idiufire.wav", 0.22, 0, 0.09),
-        .Explosion => macos_audio_play_wav("santexpl.wav", 0.45, 1, 0.14),
-        .BuildingDestroyed => macos_audio_play_wav("gbuidiea.wav", 0.65, 2, 0.25),
+        .WeaponFire => {
+            const lines = [_][*:0]const u8{ "iranweaa2.wav", "iranweab2.wav", "idiufire.wav" };
+            g_voice_cycle +%= 1;
+            macos_audio_play_wav(lines[g_voice_cycle % lines.len], 0.22, 0, 0.09);
+        },
+        .WeaponShell => {
+            const lines = [_][*:0]const u8{ "vbatweaa.wav", "vbatweab.wav", "vbatweac.wav" };
+            g_voice_cycle +%= 1;
+            macos_audio_play_wav(lines[g_voice_cycle % lines.len], 0.34, 16, 0.12);
+        },
+        .WeaponRocket => {
+            const lines = [_][*:0]const u8{ "vcomweaa.wav", "vcomweab.wav", "vrocweaa.wav" };
+            g_voice_cycle +%= 1;
+            macos_audio_play_wav(lines[g_voice_cycle % lines.len], 0.30, 17, 0.13);
+        },
+        .WeaponLaser => macos_audio_play_wav("iblasef.wav", 0.30, 18, 0.10),
+        .Explosion => {
+            const lines = [_][*:0]const u8{ "gexpfira.wav", "gexpfirb.wav", "gexpfirc.wav", "santexpl.wav" };
+            g_voice_cycle +%= 1;
+            macos_audio_play_wav(lines[g_voice_cycle % lines.len], 0.44, 1, 0.14);
+        },
+        .BuildingDestroyed => {
+            const lines = [_][*:0]const u8{ "gbuidiea.wav", "gbuidieb.wav", "gbuidiec.wav" };
+            g_voice_cycle +%= 1;
+            macos_audio_play_wav(lines[g_voice_cycle % lines.len], 0.65, 2, 0.25);
+        },
         .UnitReady => switch (faction) {
             .USA => macos_audio_play_wav("euunitr.wav", 0.6, 3, 1.5),
             .China => macos_audio_play_wav("ecunitr.wav", 0.6, 3, 1.5),
@@ -219,8 +249,28 @@ fn playAudioCue(cue: AudioCue, faction: game.Faction) void {
             }
         },
         .AirRaid => macos_audio_play_wav("gairraid.wav", 0.65, 12, 2.0),
-        .SuperweaponImpact => macos_audio_play_wav("gexparta.wav", 0.75, 13, 0.4),
+        .SuperweaponImpact => switch (faction) {
+            .USA => macos_audio_play_wav("gexparta.wav", 0.75, 13, 0.4),
+            .China => macos_audio_play_wav("gexpnuka.wav", 0.78, 13, 0.4),
+            .GLA => macos_audio_play_wav("gexpscu1.wav", 0.76, 13, 0.4),
+        },
         .RadarPing => macos_audio_play_wav("uradarpi.wav", 0.55, 14, 1.0),
+        .InsufficientFunds => switch (faction) {
+            .USA => macos_audio_play_wav("eufunds.wav", 0.65, 19, 2.2),
+            .China => macos_audio_play_wav("ecfunds.wav", 0.65, 19, 2.2),
+            .GLA => macos_audio_play_wav("egfunds.wav", 0.65, 19, 2.2),
+        },
+        .UpgradeComplete => switch (faction) {
+            .USA => macos_audio_play_wav("euupgra.wav", 0.68, 20, 1.5),
+            .China => macos_audio_play_wav("ecupgra.wav", 0.68, 20, 1.5),
+            .GLA => macos_audio_play_wav("egupgra.wav", 0.68, 20, 1.5),
+        },
+        .BuildingCaptured => switch (faction) {
+            .USA => macos_audio_play_wav("eucapbui.wav", 0.68, 21, 1.5),
+            .China => macos_audio_play_wav("eccapbui.wav", 0.68, 21, 1.5),
+            .GLA => macos_audio_play_wav("eucapbui.wav", 0.68, 21, 1.5),
+        },
+        .CashCrate => macos_audio_play_wav("gcramona.wav", 0.62, 22, 0.8),
     }
 }
 
@@ -1964,6 +2014,7 @@ fn queueBatchUnits(state: *MainState, unit_type: game.UnitType, bld_idx: usize, 
     }
     if (queued == 0) {
         state.notifyEva("INSUFFICIENT FUNDS OR QUEUE FULL", true);
+        playAudioCue(.InsufficientFunds, state.game_state.player_faction);
     }
 }
 
@@ -1980,20 +2031,22 @@ fn triggerBuildSlot(state: *MainState, building: *game.Building, bld_idx: usize,
         } else if (btn_i == 4) {
             if (state.game_state.purchaseArmorUpgrade()) {
                 state.notifyEva("ARMOR UPGRADE COMPLETE! +25% UNIT HP", false);
-                playAudioCue(.UnitPromoted, state.game_state.player_faction);
+                playAudioCue(.UpgradeComplete, state.game_state.player_faction);
             } else if (state.game_state.armor_upgraded) {
                 state.notifyEva("ARMOR ALREADY UPGRADED", false);
             } else {
                 state.notifyEva("INSUFFICIENT FUNDS ($1000)", true);
+                playAudioCue(.InsufficientFunds, state.game_state.player_faction);
             }
         } else if (btn_i == 5) {
             if (state.game_state.purchaseWeaponUpgrade()) {
                 state.notifyEva("WEAPON UPGRADE COMPLETE! +25% DAMAGE", false);
-                playAudioCue(.UnitPromoted, state.game_state.player_faction);
+                playAudioCue(.UpgradeComplete, state.game_state.player_faction);
             } else if (state.game_state.weapon_upgraded) {
                 state.notifyEva("WEAPONS ALREADY UPGRADED", false);
             } else {
                 state.notifyEva("INSUFFICIENT FUNDS ($1200)", true);
+                playAudioCue(.InsufficientFunds, state.game_state.player_faction);
             }
         }
     } else if (building.building_type == .CommandCenter) {
@@ -2007,6 +2060,7 @@ fn triggerBuildSlot(state: *MainState, building: *game.Building, bld_idx: usize,
                 state.notifyEva("SELECT BUILD LOCATION - RIGHT CLICK TO CANCEL", false);
             } else {
                 state.notifyEva("INSUFFICIENT FUNDS", true);
+                playAudioCue(.InsufficientFunds, state.game_state.player_faction);
             }
         } else if (btn_i == 5) {
             queueBatchUnits(state, .Worker, bld_idx, shift_batch);
@@ -2157,7 +2211,7 @@ fn updateGame(state: *MainState, dt: f32) void {
             if (oev.faction == state.game_state.player_faction) {
                 state.notifyEva("OIL DERRICK CAPTURED! +$250 + PASSIVE INCOME", false);
                 state.addFloatingText(oev.x, oev.y - 22, "+$250 CAPTURED!", 1.0, 0.88, 0.2);
-                playAudioCue(.ConstructionComplete, state.game_state.player_faction);
+                playAudioCue(.BuildingCaptured, state.game_state.player_faction);
             } else {
                 state.notifyEva("ENEMY CAPTURED AN OIL DERRICK!", true);
             }
@@ -2183,7 +2237,7 @@ fn updateGame(state: *MainState, dt: f32) void {
                 .Salvage => "SALVAGE CRATE: UNIT PROMOTED!",
             };
             state.notifyEva(msg, false);
-            playAudioCue(.UnitPromoted, state.game_state.player_faction);
+            playAudioCue(if (pickup.kind == .Cash) .CashCrate else .UnitPromoted, state.game_state.player_faction);
             state.addOrderMarker(pickup.x, pickup.y, false);
             const popup: []const u8 = switch (pickup.kind) {
                 .Cash => "+$500",
@@ -2644,7 +2698,15 @@ fn processCombat(state: *MainState, dt: f32) void {
         switch (ev.kind) {
             .WeaponFired => {
                 state.addMuzzleFlash(ev.x, ev.y);
-                if (visible) playAudioCue(.WeaponFire, state.game_state.player_faction);
+                if (visible) {
+                    const cue: AudioCue = switch (ev.projectile_kind) {
+                        .Bullet => .WeaponFire,
+                        .Shell => .WeaponShell,
+                        .Rocket => .WeaponRocket,
+                        .Laser => .WeaponLaser,
+                    };
+                    playAudioCue(cue, state.game_state.player_faction);
+                }
             },
             .UnitHit => {
                 state.addExplosion(ev.x, ev.y, 10.0);
@@ -2711,6 +2773,7 @@ fn processCombat(state: *MainState, dt: f32) void {
                 state.addLaserBeam(ev.x, ev.y, ev.x2, ev.y2);
                 if (visible) {
                     state.spawnExplosionBurst(ev.x2, ev.y2, 6);
+                    playAudioCue(.WeaponLaser, state.game_state.player_faction);
                 }
             },
             .SalvageBonus => {

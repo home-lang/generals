@@ -6,8 +6,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define MAX_AUDIO_VOICES 16
-#define MAX_COOLDOWN_SLOTS 16
+#define MAX_AUDIO_VOICES 20
+#define MAX_COOLDOWN_SLOTS 32
 
 static NSMutableArray<AVAudioPlayer *> *g_voices = nil;
 static NSMutableDictionary<NSString *, NSData *> *g_soundCache = nil;
@@ -167,7 +167,7 @@ void macos_audio_play_wav(const char *filename, float volume, uint32_t cooldown_
             }
             data = [NSData dataWithContentsOfFile:fullPath];
             if (!data) return;
-            if (g_soundCache.count < 64) {
+            if (g_soundCache.count < 128) {
                 g_soundCache[name] = data;
             }
         }

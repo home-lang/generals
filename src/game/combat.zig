@@ -45,6 +45,7 @@ pub const CombatEvent = struct {
     y2: f32 = 0,
     radius: f32,
     faction: types.Faction,
+    projectile_kind: types.ProjectileKind = .Bullet,
 };
 
 pub const MAX_COMBAT_EVENTS = 64;
@@ -417,7 +418,7 @@ pub const CombatSystem = struct {
                         .is_active = true,
                         .lifetime = 1.5,
                     });
-                    self.emitEvent(.{ .kind = .WeaponFired, .x = cx, .y = cy, .radius = 8, .faction = bld.faction });
+                    self.emitEvent(.{ .kind = .WeaponFired, .x = cx, .y = cy, .radius = 8, .faction = bld.faction, .projectile_kind = kind });
                 }
             }
         }
@@ -456,7 +457,7 @@ pub const CombatSystem = struct {
             .is_active = true,
             .lifetime = 2.0,
         });
-        self.emitEvent(.{ .kind = .WeaponFired, .x = muzzle_x, .y = muzzle_y, .radius = 6, .faction = unit.faction });
+        self.emitEvent(.{ .kind = .WeaponFired, .x = muzzle_x, .y = muzzle_y, .radius = 6, .faction = unit.faction, .projectile_kind = stats.projectile });
     }
 
     fn fireUnitAtBuilding(self: *CombatSystem, unit: *units.Unit, unit_idx: usize, target: *const buildings.Building, bld_idx: usize) void {
@@ -489,7 +490,7 @@ pub const CombatSystem = struct {
             .is_active = true,
             .lifetime = 2.0,
         });
-        self.emitEvent(.{ .kind = .WeaponFired, .x = muzzle_x, .y = muzzle_y, .radius = 6, .faction = unit.faction });
+        self.emitEvent(.{ .kind = .WeaponFired, .x = muzzle_x, .y = muzzle_y, .radius = 6, .faction = unit.faction, .projectile_kind = stats.projectile });
     }
 
     fn updateProjectiles(
