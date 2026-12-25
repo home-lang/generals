@@ -209,6 +209,14 @@ pub const ProductionQueue = struct {
         return self.items[0].progress;
     }
 
+    pub fn countQueuedOfType(self: *const ProductionQueue, unit_type: types.UnitType) usize {
+        var n: usize = 0;
+        for (self.items[0..self.count]) |item| {
+            if (item.unit_type == unit_type) n += 1;
+        }
+        return n;
+    }
+
     pub fn getCost(unit_type: types.UnitType, faction: types.Faction) i32 {
         return types.getUnitStats(unit_type, faction).cost;
     }

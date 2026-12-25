@@ -1455,10 +1455,10 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
     if (state.game_state.selected_building_index) |bld_idx| {
         if (state.game_state.building_manager.getBuilding(bld_idx)) |bld| {
             if (bld.is_alive and bld.faction == state.game_state.player_faction) {
-                if (window.key_q_pressed) triggerBuildSlot(state, bld, bld_idx, 0);
-                if (window.key_e_pressed) triggerBuildSlot(state, bld, bld_idx, 1);
-                if (window.key_z_pressed) triggerBuildSlot(state, bld, bld_idx, 2);
-                if (window.key_c_pressed) triggerBuildSlot(state, bld, bld_idx, 3);
+                if (window.key_q_pressed) triggerBuildSlot(state, bld, bld_idx, 0, shift);
+                if (window.key_e_pressed) triggerBuildSlot(state, bld, bld_idx, 1, shift);
+                if (window.key_z_pressed) triggerBuildSlot(state, bld, bld_idx, 2, shift);
+                if (window.key_c_pressed) triggerBuildSlot(state, bld, bld_idx, 3, shift);
 
                 if (window.key_r_pressed and bld.health < bld.max_health) {
                     bld.is_repairing = !bld.is_repairing;
@@ -1643,7 +1643,7 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                 }
             } else if (state.game_state.selected_building_index) |bld_idx| {
                 if (state.game_state.building_manager.getBuilding(bld_idx)) |building| {
-                    handleBuildButtonClick(state, building, bld_idx, mouse_x);
+                    handleBuildButtonClick(state, building, bld_idx, mouse_x, shift);
                 }
             }
         }
@@ -1785,20 +1785,29 @@ fn getWarFactoryRoster(faction: game.Faction) [4]game.UnitType {
     };
 }
 
-fn triggerBuildSlot(state: *MainState, building: *game.Building, bld_idx: usize, btn_i: usize) void {
+fn queueBatchUnits(state: *MainState, unit_type: game.UnitType, bld_idx: usize, batch: bool) void {
+    const count: usize = if (batch) 5 else 1;
+    var queued: usize = 0;
+    for (0..count) |_| {
+        if (state.game_state.queueProduction(unit_type, bld_idx)) {
+            queued += 1;
+        } else break;
+    }
+    if (queued == 0) {
+        state.notifyEva("INSUFFICIENT FUNDS OR QUEUE FULL", true);
+    }
+}
+
+fn triggerBuildSlot(state: *MainState, building: *game.Building, bld_idx: usize, btn_i: usize, shift_batch: bool) void {
     if (building.building_type == .Barracks) {
         const ut: ?game.UnitType = if (btn_i == 0) .Infantry else if (btn_i == 1) .Worker else null;
         if (ut) |unit_type| {
-            if (!state.game_state.queueProduction(unit_type, bld_idx)) {
-                state.notifyEva("INSUFFICIENT FUNDS OR QUEUE FULL", true);
-            }
+            queueBatchUnits(state, unit_type, bld_idx, shift_batch);
         }
     } else if (building.building_type == .WarFactory) {
         const roster = getWarFactoryRoster(state.game_state.player_faction);
         if (btn_i < roster.len) {
-            if (!state.game_state.queueProduction(roster[btn_i], bld_idx)) {
-                state.notifyEva("INSUFFICIENT FUNDS OR QUEUE FULL", true);
-            }
+            queueBatchUnits(state, roster[btn_i], bld_idx, shift_batch);
         } else if (btn_i == 4) {
             if (state.game_state.purchaseArmorUpgrade()) {
                 state.notifyEva("ARMOR UPGRADE COMPLETE! +25% UNIT HP", false);
@@ -1831,21 +1840,19 @@ fn triggerBuildSlot(state: *MainState, building: *game.Building, bld_idx: usize,
                 state.notifyEva("INSUFFICIENT FUNDS", true);
             }
         } else if (btn_i == 5) {
-            if (!state.game_state.queueProduction(.Worker, bld_idx)) {
-                state.notifyEva("INSUFFICIENT FUNDS OR QUEUE FULL", true);
-            }
+            queueBatchUnits(state, .Worker, bld_idx, shift_batch);
         }
     }
 }
 
-fn handleBuildButtonClick(state: *MainState, building: *game.Building, bld_idx: usize, mouse_x: f32) void {
+fn handleBuildButtonClick(state: *MainState, building: *game.Building, bld_idx: usize, mouse_x: f32, shift_batch: bool) void {
     const btn_width: f32 = 64;
     const btn_spacing: f32 = 70;
 
     for (0..6) |btn_i| {
         const btn_x: f32 = 16 + @as(f32, @floatFromInt(btn_i)) * btn_spacing;
         if (mouse_x >= btn_x and mouse_x < btn_x + btn_width) {
-            triggerBuildSlot(state, building, bld_idx, btn_i);
+            triggerBuildSlot(state, building, bld_idx, btn_i, shift_batch);
             break;
         }
     }
@@ -4198,6 +4205,12 @@ fn renderBuildButtons(renderer: *SpriteRenderer, ctx: *RenderContext, state: *co
                         sprite_renderer_draw_rect(renderer, ctx, btn_x + 42, btn_y + 16, 5, 22, 0.78, 0.78, 0.82, 1.0);
                     }
                     if (hotkeys[btn_i].len > 0) drawText(renderer, ctx, btn_x + 5, btn_y + 5, hotkeys[btn_i], 1.2, 0.7, 0.85, 1.0, 0.95);
+                    const q_cnt = state.game_state.production_queue.countQueuedOfType(ut);
+                    if (q_cnt > 0) {
+                        var qnbuf: [12]u8 = undefined;
+                        const qnstr = std.fmt.bufPrint(&qnbuf, "X{d}", .{q_cnt}) catch "";
+                        drawText(renderer, ctx, btn_x + 42, btn_y + 5, qnstr, 1.15, 0.25, 0.95, 1.0, 1.0);
+                    }
                     const short = if (ut == .Infantry) "INF" else "DOZER";
                     drawTextCentered(renderer, ctx, btn_x + 32, btn_y + 51, short, 1.15, 0.9, 0.92, 0.96, 1.0);
                     var cbuf: [16]u8 = undefined;
@@ -4232,6 +4245,12 @@ fn renderBuildButtons(renderer: *SpriteRenderer, ctx: *RenderContext, state: *co
                         sprite_renderer_draw_rect(renderer, ctx, btn_x + 22, btn_y + 14, 20, 12, fcol.r * 0.75, fcol.g * 0.75, fcol.b * 0.75, 1.0);
                     }
                     if (hotkeys[btn_i].len > 0) drawText(renderer, ctx, btn_x + 5, btn_y + 5, hotkeys[btn_i], 1.2, 0.7, 0.85, 1.0, 0.95);
+                    const q_cnt = state.game_state.production_queue.countQueuedOfType(ut);
+                    if (q_cnt > 0) {
+                        var qnbuf: [12]u8 = undefined;
+                        const qnstr = std.fmt.bufPrint(&qnbuf, "X{d}", .{q_cnt}) catch "";
+                        drawText(renderer, ctx, btn_x + 42, btn_y + 5, qnstr, 1.15, 0.25, 0.95, 1.0, 1.0);
+                    }
                     const uname = game.types.getUnitName(ut, state.game_state.player_faction);
                     const short = uname[0..@min(uname.len, 7)];
                     drawTextCentered(renderer, ctx, btn_x + 32, btn_y + 51, short, 1.1, 0.9, 0.92, 0.96, 1.0);
