@@ -3901,12 +3901,19 @@ fn renderTerrain(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
             sprite_renderer_draw_line(renderer, ctx, 960 - cam_x, 680 - cam_y, 1560 - cam_x, 220 - cam_y, 2.0, 0.72, 0.66, 0.38, 0.45);
         },
         .TwinRivers => {
-            // Shimmering deep river segments matching exact collision geometry + 3 steel bridges
+            // Shimmering deep river segments matching exact collision geometry + flowing water currents + 3 steel bridges
             const shimmer: f32 = 0.04 * @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.08);
+            const flow_off: f32 = @mod(state.match_time * 32.0, 48.0);
             for (game.maps.getMapObstacles(.TwinRivers)) |seg| {
                 sprite_renderer_draw_rect(renderer, ctx, seg.x - 6 - cam_x, seg.y - cam_y, seg.width + 12, seg.height, 0.36, 0.34, 0.24, 0.8);
                 sprite_renderer_draw_rect(renderer, ctx, seg.x - cam_x, seg.y - cam_y, seg.width, seg.height, 0.12, 0.38 + shimmer, 0.62 + shimmer, 0.94);
                 sprite_renderer_draw_rect(renderer, ctx, seg.x + 12 - cam_x, seg.y - cam_y, seg.width - 24, seg.height, 0.18, 0.48 + shimmer, 0.72 + shimmer, 0.6);
+                // Animated flowing current streaks
+                var ry: f32 = seg.y + flow_off;
+                while (ry < seg.y + seg.height - 16.0) : (ry += 48.0) {
+                    sprite_renderer_draw_rect(renderer, ctx, seg.x + 18 - cam_x, ry - cam_y, 3.0, 14.0, 0.55, 0.82, 0.98, 0.32);
+                    sprite_renderer_draw_rect(renderer, ctx, seg.x + 40 - cam_x, @min(seg.y + seg.height - 14.0, ry + 20.0) - cam_y, 2.5, 12.0, 0.55, 0.82, 0.98, 0.28);
+                }
             }
             // Bridges at North, Center, and South crossings with steel guard rails
             const bridges = [_][4]f32{ .{ 895, 255, 130, 70 }, .{ 888, 645, 130, 80 }, .{ 915, 1035, 130, 70 } };
@@ -3951,6 +3958,20 @@ fn renderTerrain(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
     sprite_renderer_draw_rect(renderer, ctx, map_sx, map_sy + game.WORLD_HEIGHT - 4, game.WORLD_WIDTH, 4, 0.85, 0.65, 0.2, 0.7);
     sprite_renderer_draw_rect(renderer, ctx, map_sx, map_sy, 4, game.WORLD_HEIGHT, 0.85, 0.65, 0.2, 0.7);
     sprite_renderer_draw_rect(renderer, ctx, map_sx + game.WORLD_WIDTH - 4, map_sy, 4, game.WORLD_HEIGHT, 0.85, 0.65, 0.2, 0.7);
+
+    // Subtle drifting atmospheric cloud shadows across the battlefield
+    const cloud_y = [_]f32{ 310.0, 740.0, 1140.0 };
+    const cloud_r = [_]f32{ 130.0, 165.0, 115.0 };
+    const cloud_spd = [_]f32{ 14.0, 10.5, 17.0 };
+    for (0..3) |ci| {
+        const cx_w = @mod(state.match_time * cloud_spd[ci] + @as(f32, @floatFromInt(ci)) * 730.0, game.WORLD_WIDTH + 340.0) - 170.0;
+        const csx = cx_w - cam_x;
+        const csy = cloud_y[ci] - cam_y;
+        if (csx > -240 and csx < state.viewport_w + 240 and csy > -240 and csy < state.viewport_h + 240) {
+            sprite_renderer_draw_filled_circle(renderer, ctx, csx, csy, cloud_r[ci], 0.0, 0.0, 0.04, 0.065);
+            sprite_renderer_draw_filled_circle(renderer, ctx, csx + cloud_r[ci] * 0.45, csy - 18, cloud_r[ci] * 0.72, 0.0, 0.0, 0.04, 0.055);
+        }
+    }
 }
 
 fn renderCraters(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
@@ -4151,11 +4172,15 @@ fn renderBuildings(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const
         const cy = sy + building.height * 0.5;
         switch (building.building_type) {
             .CommandCenter => {
-                // Landing pad + rotating radar dish
+                // Landing pad + rotating radar dish + live radar ring
                 sprite_renderer_draw_rect(renderer, ctx, sx + 10, sy + 10, building.width - 20, building.height - 20, r * 0.85, g * 0.85, b * 0.85, 1.0);
                 sprite_renderer_draw_filled_circle(renderer, ctx, cx, cy, 18, 0.25, 0.27, 0.3, 1.0);
                 const radar_ang = @as(f32, @floatFromInt(state.frame_count)) * 0.04;
                 sprite_renderer_draw_line(renderer, ctx, cx, cy, cx + @cos(radar_ang) * 18, cy + @sin(radar_ang) * 18, 3.5, 0.9, 0.92, 0.95, 1.0);
+                if (building.faction == state.game_state.player_faction) {
+                    sprite_renderer_draw_line(renderer, ctx, cx, cy, cx + @cos(radar_ang) * 32, cy + @sin(radar_ang) * 32, 2.0, 0.22, 0.92, 0.55, 0.38);
+                    sprite_renderer_draw_selection_circle(renderer, ctx, cx, cy, 30, 0.22, 0.92, 0.55, 0.22);
+                }
                 sprite_renderer_draw_filled_circle(renderer, ctx, cx, cy, 5, 0.95, 0.8, 0.2, 1.0);
             },
             .PowerPlant => {
@@ -4794,6 +4819,35 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
     sprite_renderer_draw_rect(renderer, ctx, vw - 108, 7, 102, 26, 0.16, 0.19, 0.26, 0.95);
     const right_str = std.fmt.bufPrint(&sbuf, "{d:.1}X {d:0>2}:{d:0>2}", .{ spd, mins, secs }) catch "";
     drawTextCentered(renderer, ctx, vw - 57, 14, right_str, 1.35, 0.86, 0.92, 0.98, 1.0);
+
+    // Top-bar hover tooltips (helpful discovery without visual clutter!)
+    if (state.current_mouse_y <= 40) {
+        var top_tip_buf: [96]u8 = undefined;
+        var top_tip: ?[]const u8 = null;
+        if (state.current_mouse_x >= 426 and state.current_mouse_x <= 526) {
+            top_tip = "CLICK TO SELECT ALL COMBAT UNITS (CMD+A)";
+        } else if (state.current_mouse_x >= 534 and state.current_mouse_x <= 638) {
+            top_tip = "CLICK TO CYCLE & CENTER ON DOZERS / WORKERS (TAB)";
+        } else if (vw >= 1180 and state.current_mouse_x >= 646 and state.current_mouse_x <= 780) {
+            top_tip = std.fmt.bufPrint(&top_tip_buf, "GENERALS {s} ({d} XP) | KILLS & CAPTURES UNLOCK PERKS", .{ state.general_rank.title(), state.general_rank.xp }) catch null;
+        } else if (state.current_mouse_x >= vw - 406 and state.current_mouse_x <= vw - 318) {
+            top_tip = "TOGGLE TACTICAL INTEL SCOREBOARD [I]";
+        } else if (state.current_mouse_x >= vw - 310 and state.current_mouse_x <= vw - 220) {
+            top_tip = "PAUSE OR RESUME MATCH [P / ESC]";
+        } else if (state.current_mouse_x >= vw - 210 and state.current_mouse_x <= vw - 115) {
+            const vp: u32 = @intFromFloat(@round(macos_audio_get_master_volume() * 100.0));
+            top_tip = std.fmt.bufPrint(&top_tip_buf, "TOGGLE AUDIO [M] | VOL {d}% ([ / ] TO ADJUST | N: NEXT TRACK)", .{vp}) catch null;
+        } else if (state.current_mouse_x >= vw - 108 and state.current_mouse_x <= vw - 6) {
+            top_tip = "CLICK TO CYCLE GAME SPEED (0.5X - 2.0X) OR USE +/-";
+        }
+        if (top_tip) |tt| {
+            const tw = font.measureWidth(tt, 1.3) + 18.0;
+            const tx = std.math.clamp(state.current_mouse_x - tw * 0.5, 10.0, vw - tw - 10.0);
+            sprite_renderer_draw_rect(renderer, ctx, tx, 44, tw, 21, 0.06, 0.08, 0.12, 0.94);
+            sprite_renderer_draw_rect(renderer, ctx, tx, 44, tw, 2, 0.95, 0.78, 0.2, 0.95);
+            drawText(renderer, ctx, tx + 9, 50, tt, 1.3, 0.95, 0.96, 0.98, 1.0);
+        }
+    }
 
     // EVA Notification Ticker (top-center below top bar)
     if (state.eva_timer > 0 and state.eva_message.len > 0) {
