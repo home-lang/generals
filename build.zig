@@ -51,7 +51,7 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run Generals");
     run_step.dependOn(&run_generals.step);
 
-    // Game logic unit tests
+    // Game logic & UI unit tests
     const game_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/game/game.zig"),
@@ -59,9 +59,18 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }),
     });
+    const font_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/ui/font.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
     const run_game_tests = b.addRunArtifact(game_tests);
+    const run_font_tests = b.addRunArtifact(font_tests);
     const test_step_all = b.step("test", "Run unit tests");
     test_step_all.dependOn(&run_game_tests.step);
+    test_step_all.dependOn(&run_font_tests.step);
 
     // Test INI parser executable
     const test_ini = b.addExecutable(.{

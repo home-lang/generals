@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const game = @import("game/game.zig");
+const font = @import("ui/font.zig");
 
 // Craft-style platform layer with type-safe Objective-C FFI
 pub const macos = @import("platform/macos.zig");
@@ -271,6 +272,20 @@ const MainState = struct {
     // Attack-move targeting mode (toggled by G key)
     attack_move_mode: bool,
 
+    // Main menu & match stats
+    in_main_menu: bool,
+    menu_faction: game.Faction,
+    menu_difficulty: game.Difficulty,
+    match_time: f32,
+    units_trained: u32,
+    enemies_destroyed: u32,
+    buildings_destroyed: u32,
+
+    // EVA notification ticker
+    eva_message: []const u8,
+    eva_timer: f32,
+    eva_is_alert: bool,
+
     // Selection box (drag selection)
     selection_start_x: f32,
     selection_start_y: f32,
@@ -327,6 +342,16 @@ const MainState = struct {
             .order_marker_count = 0,
             .combat_system = game.CombatSystem.init(),
             .attack_move_mode = false,
+            .in_main_menu = true,
+            .menu_faction = .USA,
+            .menu_difficulty = .Normal,
+            .match_time = 0,
+            .units_trained = 0,
+            .enemies_destroyed = 0,
+            .buildings_destroyed = 0,
+            .eva_message = "",
+            .eva_timer = 0,
+            .eva_is_alert = false,
             .selection_start_x = 0,
             .selection_start_y = 0,
             .is_selecting = false,
@@ -419,9 +444,23 @@ const MainState = struct {
 
         self.construction_manager = game.ConstructionManager.init();
         self.victory_checker = game.VictoryChecker.init();
+        self.match_time = 0;
+        self.units_trained = 0;
+        self.enemies_destroyed = 0;
+        self.buildings_destroyed = 0;
+        self.eva_message = "SKIRMISH STARTED - DESTROY ENEMY COMMAND CENTERS";
+        self.eva_timer = 4.5;
+        self.eva_is_alert = false;
         self.frame_count = 0;
+        macos_window_set_paused(false);
 
         self.centerOnCommandCenter();
+    }
+
+    pub fn notifyEva(self: *MainState, msg: []const u8, is_alert: bool) void {
+        self.eva_message = msg;
+        self.eva_timer = if (is_alert) 3.8 else 2.8;
+        self.eva_is_alert = is_alert;
     }
 
     pub fn screenToWorldX(self: *const MainState, sx: f32) f32 {
@@ -688,6 +727,107 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
     var right_clicked: bool = false;
     macos_window_get_mouse_button_state(window, &left_down, &right_down, &left_clicked, &right_clicked);
 
+    // Main Menu interaction
+    if (state.in_main_menu) {
+        const cx = state.viewport_w * 0.5;
+        const cy = state.viewport_h * 0.5;
+        if (window.key_enter_pressed or window.key_space_pressed) {
+            state.in_main_menu = false;
+            state.setupMatch(state.menu_faction, state.menu_difficulty);
+            playAudioCue(.UnitSelect, state.menu_faction);
+            return;
+        }
+        if (left_clicked) {
+            // 3 Faction cards: USA, CHINA, GLA
+            const factions = [_]game.Faction{ .USA, .China, .GLA };
+            const card_w: f32 = 210;
+            const card_h: f32 = 120;
+            const card_gap: f32 = 24;
+            const total_w = card_w * 3 + card_gap * 2;
+            const start_x = cx - total_w * 0.5;
+            const card_y = cy - 115;
+            for (factions, 0..) |fac, i| {
+                const bx = start_x + @as(f32, @floatFromInt(i)) * (card_w + card_gap);
+                if (mouse_x >= bx and mouse_x <= bx + card_w and mouse_y >= card_y and mouse_y <= card_y + card_h) {
+                    state.menu_faction = fac;
+                    playAudioCue(.UnitSelect, fac);
+                }
+            }
+            // 3 Difficulty pills: EASY, NORMAL, HARD
+            const diffs = [_]game.Difficulty{ .Easy, .Normal, .Hard };
+            const pill_w: f32 = 140;
+            const pill_h: f32 = 40;
+            const pill_gap: f32 = 18;
+            const d_start_x = cx - (pill_w * 3 + pill_gap * 2) * 0.5;
+            const pill_y = cy + 45;
+            for (diffs, 0..) |diff, i| {
+                const bx = d_start_x + @as(f32, @floatFromInt(i)) * (pill_w + pill_gap);
+                if (mouse_x >= bx and mouse_x <= bx + pill_w and mouse_y >= pill_y and mouse_y <= pill_y + pill_h) {
+                    state.menu_difficulty = diff;
+                    playAudioCue(.UnitSelect, state.menu_faction);
+                }
+            }
+            // Launch Skirmish button
+            const launch_w: f32 = 280;
+            const launch_h: f32 = 54;
+            const launch_x = cx - launch_w * 0.5;
+            const launch_y = cy + 125;
+            if (mouse_x >= launch_x and mouse_x <= launch_x + launch_w and mouse_y >= launch_y and mouse_y <= launch_y + launch_h) {
+                state.in_main_menu = false;
+                state.setupMatch(state.menu_faction, state.menu_difficulty);
+                playAudioCue(.UnitSelect, state.menu_faction);
+            }
+        }
+        return;
+    }
+
+    // Game Over overlay buttons (Play Again / Main Menu)
+    if (state.victory_checker.isGameOver()) {
+        if (window.key_enter_pressed) {
+            state.reset();
+            return;
+        }
+        if (left_clicked) {
+            const cx = state.viewport_w * 0.5;
+            const cy = state.viewport_h * 0.5;
+            const btn_y = cy + 80;
+            // Play Again button
+            if (mouse_x >= cx - 190 and mouse_x <= cx - 15 and mouse_y >= btn_y and mouse_y <= btn_y + 44) {
+                state.reset();
+                return;
+            }
+            // Main Menu button
+            if (mouse_x >= cx + 15 and mouse_x <= cx + 190 and mouse_y >= btn_y and mouse_y <= btn_y + 44) {
+                state.in_main_menu = true;
+                return;
+            }
+        }
+        return;
+    }
+
+    // Pause overlay buttons
+    if (macos_window_is_paused()) {
+        if (window.key_escape_pressed) {
+            macos_window_set_paused(false);
+            return;
+        }
+        if (left_clicked) {
+            const cx = state.viewport_w * 0.5;
+            const cy = state.viewport_h * 0.5;
+            if (mouse_x >= cx - 110 and mouse_x <= cx + 110) {
+                if (mouse_y >= cy - 20 and mouse_y <= cy + 20) {
+                    macos_window_set_paused(false);
+                } else if (mouse_y >= cy + 32 and mouse_y <= cy + 72) {
+                    state.reset();
+                } else if (mouse_y >= cy + 84 and mouse_y <= cy + 124) {
+                    macos_window_set_paused(false);
+                    state.in_main_menu = true;
+                }
+            }
+        }
+        return;
+    }
+
     // Get modifier keys and number key pressed
     var ctrl: bool = false;
     var shift: bool = false;
@@ -850,6 +990,7 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
 
                 if (window.key_r_pressed and bld.health < bld.max_health) {
                     bld.is_repairing = !bld.is_repairing;
+                    state.notifyEva(if (bld.is_repairing) "REPAIRING BUILDING" else "REPAIR STOPPED", false);
                 }
                 if (window.key_delete_pressed) {
                     const refund = bld.sellValue();
@@ -859,6 +1000,7 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                     bld.health = 0;
                     state.addExplosion(bld.centerX(), bld.centerY(), 28.0);
                     state.game_state.selected_building_index = null;
+                    state.notifyEva("BUILDING SOLD", false);
                 }
             }
         }
@@ -868,6 +1010,7 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
     if (right_clicked and mouse_y >= hud_top and mouse_x >= 450 and mouse_x <= 580) {
         if (state.game_state.production_queue.cancelLast()) |refund| {
             state.game_state.player_money += refund;
+            state.notifyEva("PRODUCTION CANCELLED - REFUNDED", false);
         }
     }
 
@@ -1060,15 +1203,18 @@ fn getWarFactoryRoster(faction: game.Faction) [4]game.UnitType {
 
 fn triggerBuildSlot(state: *MainState, building: *game.Building, bld_idx: usize, btn_i: usize) void {
     if (building.building_type == .Barracks) {
-        if (btn_i == 0) {
-            _ = state.game_state.queueProduction(.Infantry, bld_idx);
-        } else if (btn_i == 1) {
-            _ = state.game_state.queueProduction(.Worker, bld_idx);
+        const ut: ?game.UnitType = if (btn_i == 0) .Infantry else if (btn_i == 1) .Worker else null;
+        if (ut) |unit_type| {
+            if (!state.game_state.queueProduction(unit_type, bld_idx)) {
+                state.notifyEva("INSUFFICIENT FUNDS OR QUEUE FULL", true);
+            }
         }
     } else if (building.building_type == .WarFactory) {
         const roster = getWarFactoryRoster(state.game_state.player_faction);
         if (btn_i < roster.len) {
-            _ = state.game_state.queueProduction(roster[btn_i], bld_idx);
+            if (!state.game_state.queueProduction(roster[btn_i], bld_idx)) {
+                state.notifyEva("INSUFFICIENT FUNDS OR QUEUE FULL", true);
+            }
         }
     } else if (building.building_type == .CommandCenter) {
         const building_types = [_]game.BuildingType{ .PowerPlant, .Barracks, .WarFactory, .SupplyCenter, .DefenseTurret };
@@ -1078,9 +1224,14 @@ fn triggerBuildSlot(state: *MainState, building: *game.Building, bld_idx: usize,
             if (state.game_state.player_money >= cost) {
                 state.game_state.player_money -= cost;
                 state.construction_manager.startPlacement(btype, state.game_state.player_faction);
+                state.notifyEva("SELECT BUILD LOCATION - RIGHT CLICK TO CANCEL", false);
+            } else {
+                state.notifyEva("INSUFFICIENT FUNDS", true);
             }
         } else if (btn_i == 5) {
-            _ = state.game_state.queueProduction(.Worker, bld_idx);
+            if (!state.game_state.queueProduction(.Worker, bld_idx)) {
+                state.notifyEva("INSUFFICIENT FUNDS OR QUEUE FULL", true);
+            }
         }
     }
 }
@@ -1137,6 +1288,8 @@ fn updateGame(state: *MainState, dt: f32) void {
         if (spawned.unit_type == .Worker) {
             _ = state.worker_manager.registerWorker(spawned.unit_idx);
         }
+        state.units_trained += 1;
+        state.notifyEva("UNIT READY", false);
         playAudioCue(.UnitReady, state.game_state.player_faction);
     }
 
@@ -1164,10 +1317,14 @@ fn updateGame(state: *MainState, dt: f32) void {
     // Update victory conditions
     state.victory_checker.update(dt, &state.game_state.building_manager, &state.game_state.unit_manager, state.game_state.player_faction);
 
-    // Update visual effects
+    // Update visual effects & timers
     updateExplosions(state, dt);
     updateMuzzleFlashes(state, dt);
     updateOrderMarkers(state, dt);
+    if (state.eva_timer > 0) {
+        state.eva_timer = @max(0.0, state.eva_timer - dt);
+    }
+    state.match_time += dt;
 
     state.frame_count += 1;
 }
@@ -1387,6 +1544,7 @@ fn updateConstruction(state: *MainState, dt: f32) void {
                 game.Building.create(site.x, site.y, site.building_type, site.faction),
             );
             if (site.faction == state.game_state.player_faction) {
+                state.notifyEva("CONSTRUCTION COMPLETE", false);
                 playAudioCue(.ConstructionComplete, site.faction);
             }
         }
@@ -1448,13 +1606,18 @@ fn processCombat(state: *MainState, dt: f32) void {
                 if (visible) playAudioCue(.Explosion, state.game_state.player_faction);
                 if (ev.faction == state.game_state.player_faction) {
                     playAudioCue(.UnitLost, state.game_state.player_faction);
+                } else {
+                    state.enemies_destroyed += 1;
                 }
             },
             .BuildingDestroyed => {
                 state.addExplosion(ev.x, ev.y, ev.radius);
                 if (visible) playAudioCue(.BuildingDestroyed, state.game_state.player_faction);
                 if (ev.faction == state.game_state.player_faction) {
+                    state.notifyEva("BUILDING LOST!", true);
                     playAudioCue(.BuildingLost, state.game_state.player_faction);
+                } else {
+                    state.buildings_destroyed += 1;
                 }
                 if (state.game_state.selected_building_index) |sel_idx| {
                     if (state.game_state.building_manager.getBuildingConst(sel_idx)) |b| {
@@ -1467,10 +1630,12 @@ fn processCombat(state: *MainState, dt: f32) void {
             .UnitPromoted => {
                 state.addExplosion(ev.x, ev.y, 20.0);
                 if (ev.faction == state.game_state.player_faction) {
+                    state.notifyEva("UNIT PROMOTED!", false);
                     playAudioCue(.UnitPromoted, state.game_state.player_faction);
                 }
             },
             .BaseUnderAttack => {
+                state.notifyEva("BASE UNDER ATTACK!", true);
                 playAudioCue(.BaseUnderAttack, state.game_state.player_faction);
             },
         }
@@ -1550,57 +1715,6 @@ fn updateMuzzleFlashes(state: *MainState, dt: f32) void {
 // Rendering
 // =============================================================================
 
-fn drawDigit(renderer: *SpriteRenderer, ctx: *RenderContext, x: f32, y: f32, digit: u8, r: f32, g: f32, b: f32) void {
-    const w_d: f32 = 8;
-    const h: f32 = 14;
-    const t: f32 = 2;
-
-    const patterns = [10][7]bool{
-        .{ true, true, true, true, true, true, false },
-        .{ false, true, true, false, false, false, false },
-        .{ true, true, false, true, true, false, true },
-        .{ true, true, true, true, false, false, true },
-        .{ false, true, true, false, false, true, true },
-        .{ true, false, true, true, false, true, true },
-        .{ true, false, true, true, true, true, true },
-        .{ true, true, true, false, false, false, false },
-        .{ true, true, true, true, true, true, true },
-        .{ true, true, true, true, false, true, true },
-    };
-
-    const d = if (digit < 10) digit else 0;
-    const p = patterns[d];
-
-    if (p[0]) sprite_renderer_draw_rect(renderer, ctx, x, y, w_d, t, r, g, b, 1.0);
-    if (p[1]) sprite_renderer_draw_rect(renderer, ctx, x + w_d - t, y, t, h / 2, r, g, b, 1.0);
-    if (p[2]) sprite_renderer_draw_rect(renderer, ctx, x + w_d - t, y + h / 2, t, h / 2, r, g, b, 1.0);
-    if (p[3]) sprite_renderer_draw_rect(renderer, ctx, x, y + h - t, w_d, t, r, g, b, 1.0);
-    if (p[4]) sprite_renderer_draw_rect(renderer, ctx, x, y + h / 2, t, h / 2, r, g, b, 1.0);
-    if (p[5]) sprite_renderer_draw_rect(renderer, ctx, x, y, t, h / 2, r, g, b, 1.0);
-    if (p[6]) sprite_renderer_draw_rect(renderer, ctx, x, y + h / 2 - t / 2, w_d, t, r, g, b, 1.0);
-}
-
-fn drawNumber(renderer: *SpriteRenderer, ctx: *RenderContext, x: f32, y: f32, value: i32, r: f32, g: f32, b: f32) void {
-    const digit_spacing: f32 = 10;
-    const num: u32 = if (value >= 0) @intCast(value) else @intCast(-value);
-
-    var digit_count: u32 = 0;
-    var temp = num;
-    while (temp > 0) : (temp /= 10) {
-        digit_count += 1;
-    }
-    if (digit_count == 0) digit_count = 1;
-
-    var pos_x = x + @as(f32, @floatFromInt(digit_count - 1)) * digit_spacing;
-    var n = num;
-    for (0..digit_count) |_| {
-        const digit: u8 = @intCast(n % 10);
-        drawDigit(renderer, ctx, pos_x, y, digit, r, g, b);
-        n /= 10;
-        pos_x -= digit_spacing;
-    }
-}
-
 fn getFactionColors(faction: game.Faction) struct { r: f32, g: f32, b: f32 } {
     return switch (faction) {
         .USA => .{ .r = 0.2, .g = 0.4, .b = 0.8 },
@@ -1609,9 +1723,23 @@ fn getFactionColors(faction: game.Faction) struct { r: f32, g: f32, b: f32 } {
     };
 }
 
+fn drawText(renderer: *SpriteRenderer, ctx: *RenderContext, x: f32, y: f32, text: []const u8, scale: f32, r: f32, g: f32, b: f32, a: f32) void {
+    font.drawText(sprite_renderer_draw_rect, renderer, ctx, x, y, text, scale, r, g, b, a);
+}
+
+fn drawTextCentered(renderer: *SpriteRenderer, ctx: *RenderContext, center_x: f32, y: f32, text: []const u8, scale: f32, r: f32, g: f32, b: f32, a: f32) void {
+    font.drawTextCentered(sprite_renderer_draw_rect, renderer, ctx, center_x, y, text, scale, r, g, b, a);
+}
+
 fn renderGame(renderer: *SpriteRenderer, state: *const MainState) void {
     var ctx = sprite_renderer_begin_frame(renderer);
     if (ctx.render_encoder == null) return;
+
+    if (state.in_main_menu) {
+        renderMainMenu(renderer, &ctx, state);
+        sprite_renderer_end_frame(renderer, &ctx);
+        return;
+    }
 
     // Terrain
     renderTerrain(renderer, &ctx, state);
@@ -1640,13 +1768,143 @@ fn renderGame(renderer: *SpriteRenderer, state: *const MainState) void {
     // Building placement ghost (render on top)
     renderPlacementGhost(renderer, &ctx, state);
 
+    // Attack-move cursor crosshair
+    if (state.attack_move_mode) {
+        const mx = state.current_mouse_x;
+        const my = state.current_mouse_y;
+        sprite_renderer_draw_selection_circle(renderer, &ctx, mx, my, 14, 1.0, 0.2, 0.15, 0.95);
+        sprite_renderer_draw_line(renderer, &ctx, mx - 20, my, mx + 20, my, 2.0, 1.0, 0.2, 0.15, 0.95);
+        sprite_renderer_draw_line(renderer, &ctx, mx, my - 20, mx, my + 20, 2.0, 1.0, 0.2, 0.15, 0.95);
+    }
+
     // UI
     renderUI(renderer, &ctx, state);
+
+    // Pause overlay
+    if (macos_window_is_paused() and !state.victory_checker.isGameOver()) {
+        renderPauseOverlay(renderer, &ctx, state);
+    }
 
     // Game over overlay (render last, on top of everything)
     renderGameOverOverlay(renderer, &ctx, state);
 
     sprite_renderer_end_frame(renderer, &ctx);
+}
+
+fn renderMainMenu(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
+    const vw = state.viewport_w;
+    const vh = state.viewport_h;
+    const cx = vw * 0.5;
+    const cy = vh * 0.5;
+
+    // Dark tactical military backdrop with subtle grid
+    sprite_renderer_draw_rect(renderer, ctx, 0, 0, vw, vh, 0.06, 0.07, 0.09, 1.0);
+    var gx: f32 = 0;
+    while (gx < vw) : (gx += 48) {
+        sprite_renderer_draw_rect(renderer, ctx, gx, 0, 1, vh, 0.14, 0.17, 0.22, 0.35);
+    }
+    var gy: f32 = 0;
+    while (gy < vh) : (gy += 48) {
+        sprite_renderer_draw_rect(renderer, ctx, 0, gy, vw, 1, 0.14, 0.17, 0.22, 0.35);
+    }
+
+    // Top military gold accent bar
+    sprite_renderer_draw_rect(renderer, ctx, 0, 0, vw, 6, 0.92, 0.72, 0.14, 1.0);
+    sprite_renderer_draw_rect(renderer, ctx, 0, vh - 6, vw, 6, 0.92, 0.72, 0.14, 1.0);
+
+    // Title Banner
+    drawTextCentered(renderer, ctx, cx, cy - 255, "COMMAND & CONQUER", 2.5, 0.85, 0.88, 0.92, 0.9);
+    drawTextCentered(renderer, ctx, cx, cy - 222, "GENERALS: ZERO HOUR", 4.0, 0.96, 0.76, 0.16, 1.0);
+    drawTextCentered(renderer, ctx, cx, cy - 178, "SKIRMISH COMMAND CENTER", 1.8, 0.55, 0.68, 0.82, 0.95);
+
+    // Faction Selection Section
+    drawTextCentered(renderer, ctx, cx, cy - 142, "SELECT YOUR FACTION", 1.8, 0.82, 0.85, 0.9, 1.0);
+    const factions = [_]game.Faction{ .USA, .China, .GLA };
+    const sub1 = [_][]const u8{ "HIGH-TECH ARMOR", "HEAVY TANKS &", "FAST GUERRILLA" };
+    const sub2 = [_][]const u8{ "& COMANCHE AIR", "OVERLORD POWER", "NO POWER NEEDED" };
+    const card_w: f32 = 210;
+    const card_h: f32 = 120;
+    const card_gap: f32 = 24;
+    const total_w = card_w * 3 + card_gap * 2;
+    const start_x = cx - total_w * 0.5;
+    const card_y = cy - 115;
+
+    for (factions, 0..) |fac, i| {
+        const bx = start_x + @as(f32, @floatFromInt(i)) * (card_w + card_gap);
+        const selected = state.menu_faction == fac;
+        const hovered = state.current_mouse_x >= bx and state.current_mouse_x <= bx + card_w and
+            state.current_mouse_y >= card_y and state.current_mouse_y <= card_y + card_h;
+        const fcol = getFactionColors(fac);
+
+        const border_a: f32 = if (selected) 1.0 else if (hovered) 0.7 else 0.35;
+        const br: f32 = if (selected) 0.98 else fcol.r;
+        const bg: f32 = if (selected) 0.8 else fcol.g;
+        const bb: f32 = if (selected) 0.2 else fcol.b;
+
+        sprite_renderer_draw_rect(renderer, ctx, bx - 3, card_y - 3, card_w + 6, card_h + 6, br, bg, bb, border_a);
+        sprite_renderer_draw_rect(renderer, ctx, bx, card_y, card_w, card_h, 0.1, 0.12, 0.16, 0.96);
+        sprite_renderer_draw_rect(renderer, ctx, bx, card_y, card_w, 30, fcol.r, fcol.g, fcol.b, 0.88);
+        drawTextCentered(renderer, ctx, bx + card_w * 0.5, card_y + 8, fac.name(), 2.2, 1.0, 1.0, 1.0, 1.0);
+        drawTextCentered(renderer, ctx, bx + card_w * 0.5, card_y + 52, sub1[i], 1.4, 0.84, 0.86, 0.9, 1.0);
+        drawTextCentered(renderer, ctx, bx + card_w * 0.5, card_y + 72, sub2[i], 1.4, 0.72, 0.76, 0.82, 1.0);
+        if (selected) {
+            drawTextCentered(renderer, ctx, bx + card_w * 0.5, card_y + 98, "* SELECTED *", 1.3, 0.98, 0.82, 0.2, 1.0);
+        }
+    }
+
+    // Difficulty Selection
+    drawTextCentered(renderer, ctx, cx, cy + 20, "AI DIFFICULTY", 1.8, 0.82, 0.85, 0.9, 1.0);
+    const diffs = [_]game.Difficulty{ .Easy, .Normal, .Hard };
+    const pill_w: f32 = 140;
+    const pill_h: f32 = 40;
+    const pill_gap: f32 = 18;
+    const d_start_x = cx - (pill_w * 3 + pill_gap * 2) * 0.5;
+    const pill_y = cy + 45;
+    for (diffs, 0..) |diff, i| {
+        const bx = d_start_x + @as(f32, @floatFromInt(i)) * (pill_w + pill_gap);
+        const selected = state.menu_difficulty == diff;
+        const hovered = state.current_mouse_x >= bx and state.current_mouse_x <= bx + pill_w and
+            state.current_mouse_y >= pill_y and state.current_mouse_y <= pill_y + pill_h;
+        sprite_renderer_draw_rect(renderer, ctx, bx - 2, pill_y - 2, pill_w + 4, pill_h + 4, if (selected) 0.95 else 0.35, if (selected) 0.76 else 0.4, if (selected) 0.18 else 0.48, if (selected or hovered) 0.95 else 0.5);
+        sprite_renderer_draw_rect(renderer, ctx, bx, pill_y, pill_w, pill_h, if (selected) 0.2 else 0.11, if (selected) 0.22 else 0.13, if (selected) 0.28 else 0.17, 1.0);
+        drawTextCentered(renderer, ctx, bx + pill_w * 0.5, pill_y + 13, diff.label(), 2.0, if (selected) 0.98 else 0.78, if (selected) 0.85 else 0.8, if (selected) 0.3 else 0.85, 1.0);
+    }
+
+    // Launch Button
+    const launch_w: f32 = 280;
+    const launch_h: f32 = 54;
+    const launch_x = cx - launch_w * 0.5;
+    const launch_y = cy + 125;
+    const launch_hover = state.current_mouse_x >= launch_x and state.current_mouse_x <= launch_x + launch_w and
+        state.current_mouse_y >= launch_y and state.current_mouse_y <= launch_y + launch_h;
+    sprite_renderer_draw_rect(renderer, ctx, launch_x - 3, launch_y - 3, launch_w + 6, launch_h + 6, 1.0, 0.84, 0.22, 1.0);
+    sprite_renderer_draw_rect(renderer, ctx, launch_x, launch_y, launch_w, launch_h, if (launch_hover) 0.2 else 0.14, if (launch_hover) 0.55 else 0.42, if (launch_hover) 0.24 else 0.18, 1.0);
+    drawTextCentered(renderer, ctx, cx, launch_y + 18, "LAUNCH SKIRMISH", 2.4, 1.0, 1.0, 1.0, 1.0);
+
+    // Controls quick hint footer
+    drawTextCentered(renderer, ctx, cx, vh - 46, "WASD/ARROWS/TRACKPAD: PAN | L-CLICK/DRAG: SELECT | R-CLICK: MOVE/ATTACK", 1.3, 0.62, 0.68, 0.75, 0.9);
+    drawTextCentered(renderer, ctx, cx, vh - 28, "G: ATTACK-MOVE | X: STOP | Q/E/Z/C: BUILD | R: REPAIR | DEL: SELL | P: PAUSE | M: MUTE", 1.3, 0.52, 0.58, 0.65, 0.9);
+}
+
+fn renderPauseOverlay(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
+    const vw = state.viewport_w;
+    const vh = state.viewport_h;
+    const cx = vw * 0.5;
+    const cy = vh * 0.5;
+
+    sprite_renderer_draw_rect(renderer, ctx, 0, 0, vw, vh, 0.0, 0.0, 0.0, 0.55);
+    sprite_renderer_draw_rect(renderer, ctx, cx - 150, cy - 88, 300, 232, 0.1, 0.12, 0.16, 0.96);
+    sprite_renderer_draw_rect(renderer, ctx, cx - 150, cy - 88, 300, 4, 0.95, 0.75, 0.18, 1.0);
+    drawTextCentered(renderer, ctx, cx, cy - 64, "GAME PAUSED", 2.8, 0.98, 0.82, 0.22, 1.0);
+
+    const labels = [_][]const u8{ "RESUME", "RESTART MATCH", "MAIN MENU" };
+    const ys = [_]f32{ cy - 20, cy + 32, cy + 84 };
+    for (labels, 0..) |lbl, i| {
+        const hover = state.current_mouse_x >= cx - 110 and state.current_mouse_x <= cx + 110 and
+            state.current_mouse_y >= ys[i] and state.current_mouse_y <= ys[i] + 40;
+        sprite_renderer_draw_rect(renderer, ctx, cx - 110, ys[i], 220, 40, if (hover) 0.25 else 0.17, if (hover) 0.34 else 0.2, if (hover) 0.44 else 0.26, 1.0);
+        drawTextCentered(renderer, ctx, cx, ys[i] + 13, lbl, 1.8, 0.95, 0.96, 0.98, 1.0);
+    }
 }
 
 fn renderFogOfWar(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
@@ -1793,11 +2051,13 @@ fn renderSupplyPiles(renderer: *SpriteRenderer, ctx: *RenderContext, state: *con
             const bar_height: f32 = 7.0;
             sprite_renderer_draw_rect(renderer, ctx, sx - bar_width / 2, sy - pile_size / 2 - 14, bar_width, bar_height, 0.1, 0.1, 0.1, 0.9);
             sprite_renderer_draw_rect(renderer, ctx, sx - bar_width / 2 + 1, sy - pile_size / 2 - 13, (bar_width - 2) * percent, bar_height - 2, 0.9, 0.8, 0.0, 1.0);
-            drawNumber(renderer, ctx, sx - 20, sy - pile_size / 2 - 28, pile.resources, 0.9, 0.8, 0.0);
+            var sbuf: [24]u8 = undefined;
+            const s_str = std.fmt.bufPrint(&sbuf, "${d}", .{pile.resources}) catch "";
+            drawTextCentered(renderer, ctx, sx, sy - pile_size / 2 - 26, s_str, 1.35, 0.98, 0.85, 0.2, 1.0);
         } else {
             sprite_renderer_draw_rect(renderer, ctx, sx - 10, sy - 2, 20, 4, 0.5, 0.3, 0.2, 0.5);
             sprite_renderer_draw_rect(renderer, ctx, sx - 2, sy - 10, 4, 20, 0.5, 0.3, 0.2, 0.5);
-            sprite_renderer_draw_rect(renderer, ctx, sx - 20, sy - pile_size / 2 - 14, 40, 10, 0.5, 0.2, 0.2, 0.9);
+            drawTextCentered(renderer, ctx, sx, sy - pile_size / 2 - 16, "EMPTY", 1.15, 0.75, 0.35, 0.3, 0.9);
         }
     }
 }
@@ -2137,194 +2397,199 @@ fn renderGameOverOverlay(renderer: *SpriteRenderer, ctx: *RenderContext, state: 
 
     const screen_width: f32 = state.viewport_w;
     const screen_height: f32 = state.viewport_h;
+    const cx = screen_width * 0.5;
+    const cy = screen_height * 0.5;
 
-    // Semi-transparent dark overlay
-    sprite_renderer_draw_rect(renderer, ctx, 0, 0, screen_width, screen_height, 0.0, 0.0, 0.0, 0.7);
+    sprite_renderer_draw_rect(renderer, ctx, 0, 0, screen_width, screen_height, 0.0, 0.0, 0.0, 0.72);
 
-    // Center box
-    const box_width: f32 = 400;
-    const box_height: f32 = 200;
-    const box_x = (screen_width - box_width) / 2;
-    const box_y = (screen_height - box_height) / 2;
+    const box_w: f32 = 460;
+    const box_h: f32 = 280;
+    const box_x = cx - box_w * 0.5;
+    const box_y = cy - box_h * 0.5;
 
-    // Box background
-    sprite_renderer_draw_rect(renderer, ctx, box_x, box_y, box_width, box_height, 0.15, 0.15, 0.2, 1.0);
+    const is_win = state.victory_checker.isVictory();
+    const ar: f32 = if (is_win) 0.96 else 0.88;
+    const ag: f32 = if (is_win) 0.76 else 0.18;
+    const ab: f32 = if (is_win) 0.14 else 0.18;
 
-    // Box border
-    const border: f32 = 4;
-    if (state.victory_checker.isVictory()) {
-        // Victory - Gold border
-        sprite_renderer_draw_rect(renderer, ctx, box_x - border, box_y - border, box_width + border * 2, border, 0.9, 0.7, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, box_x - border, box_y + box_height, box_width + border * 2, border, 0.9, 0.7, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, box_x - border, box_y, border, box_height, 0.9, 0.7, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, box_x + box_width, box_y, border, box_height, 0.9, 0.7, 0.1, 1.0);
+    sprite_renderer_draw_rect(renderer, ctx, box_x - 4, box_y - 4, box_w + 8, box_h + 8, ar, ag, ab, 1.0);
+    sprite_renderer_draw_rect(renderer, ctx, box_x, box_y, box_w, box_h, 0.09, 0.11, 0.15, 0.98);
 
-        // Victory text as colored bars (simulated text)
-        // "VICTORY" - Large golden letters
-        const text_y = box_y + 40;
-        const letter_w: f32 = 30;
-        const letter_h: f32 = 50;
-        const gap: f32 = 10;
-        var tx: f32 = box_x + (box_width - (letter_w + gap) * 7) / 2;
+    drawTextCentered(renderer, ctx, cx, box_y + 24, if (is_win) "VICTORY!" else "DEFEAT", 4.2, ar, ag, ab, 1.0);
+    drawTextCentered(
+        renderer,
+        ctx,
+        cx,
+        box_y + 66,
+        if (is_win) "ALL ENEMY COMMAND CENTERS DESTROYED" else "YOUR COMMAND CENTER WAS DESTROYED",
+        1.4,
+        0.82,
+        0.85,
+        0.9,
+        1.0,
+    );
 
-        // V
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y, 8, letter_h, 0.9, 0.7, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx + letter_w - 8, text_y, 8, letter_h, 0.9, 0.7, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx + letter_w / 2 - 4, text_y + letter_h - 15, 8, 15, 0.9, 0.7, 0.1, 1.0);
-        tx += letter_w + gap;
+    // Match statistics
+    var buf: [64]u8 = undefined;
+    const mins: u32 = @as(u32, @intFromFloat(state.match_time)) / 60;
+    const secs: u32 = @as(u32, @intFromFloat(state.match_time)) % 60;
+    const time_str = std.fmt.bufPrint(&buf, "TIME: {d:0>2}:{d:0>2}  |  DIFFICULTY: {s}", .{ mins, secs, state.difficulty.label() }) catch "";
+    drawTextCentered(renderer, ctx, cx, box_y + 102, time_str, 1.6, 0.75, 0.84, 0.92, 1.0);
 
-        // I
-        sprite_renderer_draw_rect(renderer, ctx, tx + letter_w / 2 - 4, text_y, 8, letter_h, 0.9, 0.7, 0.1, 1.0);
-        tx += letter_w + gap;
+    var buf2: [64]u8 = undefined;
+    const stat_str = std.fmt.bufPrint(&buf2, "TRAINED: {d}  |  KILLS: {d}  |  RAZED: {d}", .{ state.units_trained, state.enemies_destroyed, state.buildings_destroyed }) catch "";
+    drawTextCentered(renderer, ctx, cx, box_y + 132, stat_str, 1.6, 0.9, 0.84, 0.55, 1.0);
 
-        // C
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y, letter_w, 8, 0.9, 0.7, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y, 8, letter_h, 0.9, 0.7, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y + letter_h - 8, letter_w, 8, 0.9, 0.7, 0.1, 1.0);
-        tx += letter_w + gap;
+    // Play Again & Main Menu buttons
+    const btn_y = cy + 80;
+    const play_hover = state.current_mouse_x >= cx - 190 and state.current_mouse_x <= cx - 15 and
+        state.current_mouse_y >= btn_y and state.current_mouse_y <= btn_y + 44;
+    const menu_hover = state.current_mouse_x >= cx + 15 and state.current_mouse_x <= cx + 190 and
+        state.current_mouse_y >= btn_y and state.current_mouse_y <= btn_y + 44;
 
-        // T
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y, letter_w, 8, 0.9, 0.7, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx + letter_w / 2 - 4, text_y, 8, letter_h, 0.9, 0.7, 0.1, 1.0);
-        tx += letter_w + gap;
+    sprite_renderer_draw_rect(renderer, ctx, cx - 190, btn_y, 175, 44, if (play_hover) 0.22 else 0.16, if (play_hover) 0.58 else 0.44, if (play_hover) 0.26 else 0.2, 1.0);
+    drawTextCentered(renderer, ctx, cx - 102.5, btn_y + 15, "PLAY AGAIN", 1.8, 1.0, 1.0, 1.0, 1.0);
 
-        // O
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y, letter_w, 8, 0.9, 0.7, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y, 8, letter_h, 0.9, 0.7, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx + letter_w - 8, text_y, 8, letter_h, 0.9, 0.7, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y + letter_h - 8, letter_w, 8, 0.9, 0.7, 0.1, 1.0);
-        tx += letter_w + gap;
-
-        // R
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y, 8, letter_h, 0.9, 0.7, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y, letter_w, 8, 0.9, 0.7, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx + letter_w - 8, text_y, 8, letter_h / 2, 0.9, 0.7, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y + letter_h / 2 - 4, letter_w, 8, 0.9, 0.7, 0.1, 1.0);
-        tx += letter_w + gap;
-
-        // Y
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y, 8, letter_h / 2, 0.9, 0.7, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx + letter_w - 8, text_y, 8, letter_h / 2, 0.9, 0.7, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx + letter_w / 2 - 4, text_y + letter_h / 2 - 4, 8, letter_h / 2 + 4, 0.9, 0.7, 0.1, 1.0);
-
-        // Trophy icon
-        sprite_renderer_draw_rect(renderer, ctx, box_x + box_width / 2 - 20, box_y + 110, 40, 30, 0.9, 0.7, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, box_x + box_width / 2 - 10, box_y + 140, 20, 20, 0.9, 0.7, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, box_x + box_width / 2 - 15, box_y + 160, 30, 8, 0.9, 0.7, 0.1, 1.0);
-    } else {
-        // Defeat - Red border
-        sprite_renderer_draw_rect(renderer, ctx, box_x - border, box_y - border, box_width + border * 2, border, 0.8, 0.1, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, box_x - border, box_y + box_height, box_width + border * 2, border, 0.8, 0.1, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, box_x - border, box_y, border, box_height, 0.8, 0.1, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, box_x + box_width, box_y, border, box_height, 0.8, 0.1, 0.1, 1.0);
-
-        // Defeat text as colored bars
-        const text_y = box_y + 40;
-        const letter_w: f32 = 35;
-        const letter_h: f32 = 50;
-        const gap: f32 = 8;
-        var tx: f32 = box_x + (box_width - (letter_w + gap) * 6) / 2;
-
-        // D
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y, 8, letter_h, 0.8, 0.1, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y, letter_w - 8, 8, 0.8, 0.1, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx + letter_w - 8, text_y + 8, 8, letter_h - 16, 0.8, 0.1, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y + letter_h - 8, letter_w - 8, 8, 0.8, 0.1, 0.1, 1.0);
-        tx += letter_w + gap;
-
-        // E
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y, 8, letter_h, 0.8, 0.1, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y, letter_w, 8, 0.8, 0.1, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y + letter_h / 2 - 4, letter_w - 8, 8, 0.8, 0.1, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y + letter_h - 8, letter_w, 8, 0.8, 0.1, 0.1, 1.0);
-        tx += letter_w + gap;
-
-        // F
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y, 8, letter_h, 0.8, 0.1, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y, letter_w, 8, 0.8, 0.1, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y + letter_h / 2 - 4, letter_w - 8, 8, 0.8, 0.1, 0.1, 1.0);
-        tx += letter_w + gap;
-
-        // E
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y, 8, letter_h, 0.8, 0.1, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y, letter_w, 8, 0.8, 0.1, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y + letter_h / 2 - 4, letter_w - 8, 8, 0.8, 0.1, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y + letter_h - 8, letter_w, 8, 0.8, 0.1, 0.1, 1.0);
-        tx += letter_w + gap;
-
-        // A
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y + 8, 8, letter_h - 8, 0.8, 0.1, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx + letter_w - 8, text_y + 8, 8, letter_h - 8, 0.8, 0.1, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx + 8, text_y, letter_w - 16, 8, 0.8, 0.1, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y + letter_h / 2 - 4, letter_w, 8, 0.8, 0.1, 0.1, 1.0);
-        tx += letter_w + gap;
-
-        // T
-        sprite_renderer_draw_rect(renderer, ctx, tx, text_y, letter_w, 8, 0.8, 0.1, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, tx + letter_w / 2 - 4, text_y, 8, letter_h, 0.8, 0.1, 0.1, 1.0);
-
-        // Skull icon (simplified X)
-        sprite_renderer_draw_rect(renderer, ctx, box_x + box_width / 2 - 20, box_y + 110, 8, 50, 0.8, 0.1, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, box_x + box_width / 2 + 12, box_y + 110, 8, 50, 0.8, 0.1, 0.1, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, box_x + box_width / 2 - 5, box_y + 125, 10, 20, 0.8, 0.1, 0.1, 1.0);
-    }
+    sprite_renderer_draw_rect(renderer, ctx, cx + 15, btn_y, 175, 44, if (menu_hover) 0.3 else 0.2, if (menu_hover) 0.34 else 0.22, if (menu_hover) 0.42 else 0.28, 1.0);
+    drawTextCentered(renderer, ctx, cx + 102.5, btn_y + 15, "MAIN MENU", 1.8, 0.95, 0.95, 0.98, 1.0);
 }
 
 fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
     const vw = state.viewport_w;
     const vh = state.viewport_h;
+    var buf: [64]u8 = undefined;
 
     // Top bar
-    sprite_renderer_draw_rect(renderer, ctx, 0, 0, vw, 40, 0.09, 0.1, 0.14, 0.95);
-    sprite_renderer_draw_rect(renderer, ctx, 0, 39, vw, 1, 0.35, 0.35, 0.42, 0.8);
+    sprite_renderer_draw_rect(renderer, ctx, 0, 0, vw, 40, 0.08, 0.09, 0.13, 0.95);
+    sprite_renderer_draw_rect(renderer, ctx, 0, 39, vw, 1, 0.38, 0.4, 0.48, 0.85);
+
+    // Faction badge
+    const fcol = getFactionColors(state.game_state.player_faction);
+    sprite_renderer_draw_rect(renderer, ctx, 8, 7, 74, 26, fcol.r, fcol.g, fcol.b, 0.92);
+    drawTextCentered(renderer, ctx, 45, 14, state.game_state.player_faction.name(), 1.8, 1.0, 1.0, 1.0, 1.0);
 
     // Money
-    sprite_renderer_draw_rect(renderer, ctx, 10, 8, 24, 24, 0.9, 0.8, 0.0, 1.0);
-    sprite_renderer_draw_rect(renderer, ctx, 14, 12, 16, 16, 0.7, 0.6, 0.0, 1.0);
-    drawNumber(renderer, ctx, 40, 12, state.game_state.player_money, 0.9, 0.8, 0.0);
+    const money_str = std.fmt.bufPrint(&buf, "${d}", .{state.game_state.player_money}) catch "$0";
+    drawText(renderer, ctx, 96, 13, money_str, 2.0, 0.98, 0.84, 0.18, 1.0);
 
-    // Power
-    sprite_renderer_draw_rect(renderer, ctx, 150, 8, 24, 24, 0.0, 0.8, 0.9, 1.0);
-    drawNumber(renderer, ctx, 180, 12, state.game_state.player_power, 0.0, 0.9, 0.9);
+    // Real Power Grid indicator
+    const pwr = state.game_state.building_manager.calculatePower(state.game_state.player_faction);
+    const low_power = state.game_state.player_faction != .GLA and pwr.net < 0;
+    var pbuf: [48]u8 = undefined;
+    const pwr_str = if (state.game_state.player_faction == .GLA)
+        "PWR: N/A"
+    else if (pwr.net >= 0)
+        std.fmt.bufPrint(&pbuf, "PWR:+{d} ({d}/{d})", .{ pwr.net, pwr.produced, pwr.consumed }) catch "PWR"
+    else
+        std.fmt.bufPrint(&pbuf, "LOW PWR:{d}!", .{pwr.net}) catch "LOW PWR!";
+    drawText(renderer, ctx, 215, 13, pwr_str, 1.8, if (low_power) 1.0 else 0.2, if (low_power) 0.25 else 0.92, if (low_power) 0.2 else 0.95, 1.0);
 
-    // Control bar
-    sprite_renderer_draw_rect(renderer, ctx, 0, vh - 100, vw, 100, 0.1, 0.11, 0.14, 0.95);
-    sprite_renderer_draw_rect(renderer, ctx, 0, vh - 100, vw, 2, 0.35, 0.38, 0.45, 0.85);
+    // Alive player units count
+    var ubuf: [32]u8 = undefined;
+    const my_units = state.game_state.unit_manager.aliveCountForFaction(state.game_state.player_faction);
+    const units_str = std.fmt.bufPrint(&ubuf, "ARMY:{d}", .{my_units}) catch "ARMY";
+    drawText(renderer, ctx, 440, 13, units_str, 1.8, 0.78, 0.88, 0.98, 1.0);
+
+    // Right side status: Speed, Audio, Match Timer
+    var sbuf: [64]u8 = undefined;
+    const spd = macos_window_get_game_speed();
+    const mins: u32 = @as(u32, @intFromFloat(state.match_time)) / 60;
+    const secs: u32 = @as(u32, @intFromFloat(state.match_time)) % 60;
+    const muted = macos_audio_is_muted();
+    const right_str = std.fmt.bufPrint(&sbuf, "{d:.1}X | SFX:{s} | {d:0>2}:{d:0>2}", .{ spd, if (muted) "OFF" else "ON", mins, secs }) catch "";
+    const rw = font.measureWidth(right_str, 1.7);
+    drawText(renderer, ctx, vw - rw - 14, 14, right_str, 1.7, 0.78, 0.82, 0.88, 1.0);
+
+    // EVA Notification Ticker (top-center below top bar)
+    if (state.eva_timer > 0 and state.eva_message.len > 0) {
+        const alpha: f32 = @min(1.0, state.eva_timer);
+        const tw = font.measureWidth(state.eva_message, 1.8) + 28.0;
+        const tx = (vw - tw) * 0.5;
+        sprite_renderer_draw_rect(renderer, ctx, tx, 48, tw, 28, if (state.eva_is_alert) 0.45 else 0.08, if (state.eva_is_alert) 0.08 else 0.15, if (state.eva_is_alert) 0.08 else 0.24, 0.88 * alpha);
+        sprite_renderer_draw_rect(renderer, ctx, tx, 48, tw, 2, if (state.eva_is_alert) 1.0 else 0.3, if (state.eva_is_alert) 0.25 else 0.82, if (state.eva_is_alert) 0.2 else 0.95, alpha);
+        drawTextCentered(renderer, ctx, vw * 0.5, 56, state.eva_message, 1.8, 1.0, if (state.eva_is_alert) 0.88 else 0.98, if (state.eva_is_alert) 0.82 else 1.0, alpha);
+    }
+
+    // Bottom Control Bar
+    sprite_renderer_draw_rect(renderer, ctx, 0, vh - 104, vw, 104, 0.09, 0.1, 0.14, 0.96);
+    sprite_renderer_draw_rect(renderer, ctx, 0, vh - 104, vw, 2, 0.38, 0.42, 0.5, 0.9);
+
+    // Build buttons + tooltips
+    renderBuildButtons(renderer, ctx, state);
+
+    // Production Queue Panel
+    if (state.game_state.production_queue.count > 0) {
+        const progress = state.game_state.production_queue.getProgress();
+        const front = state.game_state.production_queue.items[0];
+        const uname = game.types.getUnitName(front.unit_type, state.game_state.player_faction);
+        var qbuf: [48]u8 = undefined;
+        const qlabel = std.fmt.bufPrint(&qbuf, "{s} (X{d})", .{ uname, state.game_state.production_queue.count }) catch uname;
+        drawText(renderer, ctx, 446, vh - 94, qlabel, 1.4, 0.88, 0.94, 1.0, 1.0);
+        sprite_renderer_draw_rect(renderer, ctx, 446, vh - 76, 134, 16, 0.18, 0.19, 0.24, 1.0);
+        sprite_renderer_draw_rect(renderer, ctx, 448, vh - 74, 130 * progress, 12, 0.12, 0.86, 0.38, 1.0);
+        drawText(renderer, ctx, 446, vh - 54, "R-CLK TO CANCEL", 1.15, 0.65, 0.7, 0.76, 0.9);
+    }
+
+    // Selected Unit / Squad / Building Inspector Panel
+    const insp_x: f32 = 594;
+    const insp_y: f32 = vh - 96;
+    sprite_renderer_draw_rect(renderer, ctx, insp_x, insp_y, 260, 88, 0.13, 0.15, 0.2, 0.95);
+    sprite_renderer_draw_rect(renderer, ctx, insp_x, insp_y, 260, 2, 0.35, 0.45, 0.6, 0.8);
+
+    if (state.selected_unit_count > 1) {
+        var sqbuf: [48]u8 = undefined;
+        const sq_str = std.fmt.bufPrint(&sqbuf, "{d} UNITS SELECTED", .{state.selected_unit_count}) catch "SQUAD";
+        drawText(renderer, ctx, insp_x + 12, insp_y + 12, sq_str, 1.8, 0.3, 0.96, 0.45, 1.0);
+        drawText(renderer, ctx, insp_x + 12, insp_y + 38, "R-CLICK: MOVE / ATTACK", 1.25, 0.78, 0.82, 0.88, 1.0);
+        drawText(renderer, ctx, insp_x + 12, insp_y + 54, "G: ATK-MOVE | X: STOP", 1.25, 0.78, 0.82, 0.88, 1.0);
+        drawText(renderer, ctx, insp_x + 12, insp_y + 70, "CTRL/OPT+1-9: GROUP", 1.25, 0.68, 0.74, 0.8, 1.0);
+    } else if (state.game_state.selected_unit_index) |idx| {
+        if (state.game_state.unit_manager.getUnitConst(idx)) |unit| {
+            if (unit.is_alive) {
+                const uname = game.types.getUnitName(unit.unit_type, unit.faction);
+                drawText(renderer, ctx, insp_x + 12, insp_y + 10, uname, 1.8, 0.95, 0.95, 0.98, 1.0);
+                var hpbuf: [48]u8 = undefined;
+                const hp_str = std.fmt.bufPrint(&hpbuf, "HP:{d:.0}/{d:.0}  DMG:{d:.0}", .{ unit.health, unit.max_health, unit.damage }) catch "";
+                drawText(renderer, ctx, insp_x + 12, insp_y + 32, hp_str, 1.4, 0.4, 0.92, 0.45, 1.0);
+
+                const rank_name: []const u8 = switch (unit.veterancy) {
+                    1 => "VETERAN",
+                    2 => "ELITE",
+                    3 => "HEROIC",
+                    else => "RECRUIT",
+                };
+                var vbuf: [48]u8 = undefined;
+                const vet_str = std.fmt.bufPrint(&vbuf, "{s}  KILLS:{d}", .{ rank_name, unit.kills }) catch "";
+                drawText(renderer, ctx, insp_x + 12, insp_y + 50, vet_str, 1.35, 0.96, 0.82, 0.25, 1.0);
+
+                const hp_ratio = unit.health / unit.max_health;
+                sprite_renderer_draw_rect(renderer, ctx, insp_x + 12, insp_y + 70, 236, 10, 0.24, 0.1, 0.1, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, insp_x + 13, insp_y + 71, 234 * hp_ratio, 8, 0.15, 0.88, 0.22, 1.0);
+            }
+        }
+    } else if (state.game_state.selected_building_index) |bld_idx| {
+        if (state.game_state.building_manager.getBuildingConst(bld_idx)) |bld| {
+            if (bld.is_alive) {
+                const bname = game.types.getBuildingName(bld.building_type, bld.faction);
+                drawText(renderer, ctx, insp_x + 12, insp_y + 10, bname, 1.8, 0.96, 0.84, 0.25, 1.0);
+                var hpbuf: [48]u8 = undefined;
+                const hp_str = std.fmt.bufPrint(&hpbuf, "HP:{d:.0}/{d:.0}{s}", .{ bld.health, bld.max_health, if (bld.is_repairing) " [REP]" else "" }) catch "";
+                drawText(renderer, ctx, insp_x + 12, insp_y + 32, hp_str, 1.4, 0.4, 0.92, 0.45, 1.0);
+                drawText(renderer, ctx, insp_x + 12, insp_y + 52, "R:REPAIR | DEL:SELL | R-CLK:RALLY", 1.15, 0.72, 0.78, 0.86, 1.0);
+                const hp_ratio = bld.health / bld.max_health;
+                sprite_renderer_draw_rect(renderer, ctx, insp_x + 12, insp_y + 70, 236, 10, 0.24, 0.1, 0.1, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, insp_x + 13, insp_y + 71, 234 * hp_ratio, 8, 0.15, 0.88, 0.22, 1.0);
+            }
+        }
+    } else {
+        drawText(renderer, ctx, insp_x + 12, insp_y + 14, "SELECT UNITS OR BASE", 1.5, 0.72, 0.76, 0.84, 1.0);
+        drawText(renderer, ctx, insp_x + 12, insp_y + 38, "SPACE: BASE | TAB: CYCLE", 1.25, 0.58, 0.64, 0.72, 1.0);
+        drawText(renderer, ctx, insp_x + 12, insp_y + 56, "P: PAUSE | F: FOG | M: MUTE", 1.25, 0.58, 0.64, 0.72, 1.0);
+    }
 
     // Minimap (drawn above control bar corner)
     if (state.show_minimap) {
         renderMinimap(renderer, ctx, state);
-    }
-
-    // Build buttons
-    renderBuildButtons(renderer, ctx, state);
-
-    // Production progress
-    if (state.game_state.production_queue.count > 0) {
-        const progress = state.game_state.production_queue.getProgress();
-        sprite_renderer_draw_rect(renderer, ctx, 450, vh - 85, 110, 14, 0.18, 0.18, 0.22, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, 452, vh - 83, 106 * progress, 10, 0.1, 0.85, 0.35, 1.0);
-    }
-
-    // Unit portrait
-    sprite_renderer_draw_rect(renderer, ctx, 600, vh - 95, 90, 85, 0.18, 0.2, 0.25, 1.0);
-    if (state.game_state.selected_unit_index) |idx| {
-        if (state.game_state.unit_manager.getUnitConst(idx)) |unit| {
-            if (unit.is_alive) {
-                const px: f32 = 610;
-                const py: f32 = vh - 85;
-                if (unit.unit_type == .Infantry) {
-                    sprite_renderer_draw_rect(renderer, ctx, px + 30, py + 10, 15, 15, 0.8, 0.7, 0.5, 1.0);
-                    sprite_renderer_draw_rect(renderer, ctx, px + 25, py + 30, 25, 35, 0.2, 0.4, 0.8, 1.0);
-                } else {
-                    sprite_renderer_draw_rect(renderer, ctx, px + 10, py + 35, 55, 25, 0.2, 0.4, 0.8, 1.0);
-                    sprite_renderer_draw_rect(renderer, ctx, px + 25, py + 15, 25, 22, 0.15, 0.35, 0.7, 1.0);
-                }
-                const hp_ratio = unit.health / unit.max_health;
-                sprite_renderer_draw_rect(renderer, ctx, px, py + 65, 70, 8, 0.3, 0.1, 0.1, 1.0);
-                sprite_renderer_draw_rect(renderer, ctx, px + 1, py + 66, 68 * hp_ratio, 6, 0.1, 0.8, 0.1, 1.0);
-            }
-        }
     }
 }
 
@@ -2409,106 +2674,160 @@ fn renderMinimap(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
 
 fn renderBuildButtons(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
     const vh = state.viewport_h;
+    const hotkeys = [_][]const u8{ "Q", "E", "Z", "C", "", "" };
+    var tooltip_buf: [96]u8 = undefined;
+    var tooltip_text: ?[]const u8 = null;
+
     if (state.game_state.selected_building_index) |bld_idx| {
         if (state.game_state.building_manager.getBuildingConst(bld_idx)) |building| {
-            // Show building name indicator (colored bar at top of control panel)
-            const name_bar_y: f32 = vh - 100;
-            switch (building.building_type) {
-                .CommandCenter => {
-                    sprite_renderer_draw_rect(renderer, ctx, 0, name_bar_y, 450, 8, 0.9, 0.7, 0.1, 1.0);
-                },
-                .Barracks => {
-                    sprite_renderer_draw_rect(renderer, ctx, 0, name_bar_y, 450, 8, 0.3, 0.7, 0.3, 1.0);
-                },
-                .WarFactory => {
-                    sprite_renderer_draw_rect(renderer, ctx, 0, name_bar_y, 450, 8, 0.3, 0.4, 0.8, 1.0);
-                },
-                .SupplyCenter => {
-                    sprite_renderer_draw_rect(renderer, ctx, 0, name_bar_y, 450, 8, 0.8, 0.5, 0.2, 1.0);
-                },
-                else => {},
-            }
+            const name_bar_y: f32 = vh - 102;
+            const bar_col: [3]f32 = switch (building.building_type) {
+                .CommandCenter => .{ 0.92, 0.72, 0.14 },
+                .Barracks => .{ 0.25, 0.72, 0.32 },
+                .WarFactory => .{ 0.28, 0.48, 0.88 },
+                .SupplyCenter => .{ 0.85, 0.55, 0.2 },
+                .DefenseTurret => .{ 0.85, 0.28, 0.25 },
+                .PowerPlant => .{ 0.2, 0.82, 0.9 },
+            };
+            sprite_renderer_draw_rect(renderer, ctx, 0, name_bar_y, 440, 4, bar_col[0], bar_col[1], bar_col[2], 1.0);
 
             if (building.building_type == .Barracks) {
                 const bar_units = [_]game.UnitType{ .Infantry, .Worker };
                 for (bar_units, 0..) |ut, btn_i| {
                     const btn_x: f32 = 16 + @as(f32, @floatFromInt(btn_i)) * 70;
-                    const cost = game.types.getUnitStats(ut, state.game_state.player_faction).cost;
-                    const can_afford = state.game_state.player_money >= cost;
-                    const border_g: f32 = if (can_afford) 0.45 else 0.2;
-                    sprite_renderer_draw_rect(renderer, ctx, btn_x, vh - 90, 64, 64, 0.25, border_g, 0.28, 1.0);
-                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 2, vh - 88, 60, 60, 0.13, 0.18, 0.15, 1.0);
+                    const btn_y: f32 = vh - 92;
+                    const stats = game.types.getUnitStats(ut, state.game_state.player_faction);
+                    const can_afford = state.game_state.player_money >= stats.cost;
+                    const hovered = state.current_mouse_x >= btn_x and state.current_mouse_x <= btn_x + 64 and
+                        state.current_mouse_y >= btn_y and state.current_mouse_y <= btn_y + 78;
+
+                    sprite_renderer_draw_rect(renderer, ctx, btn_x, btn_y, 64, 78, if (hovered) 0.95 else 0.28, if (hovered) 0.8 else if (can_afford) 0.5 else 0.2, 0.28, 1.0);
+                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 2, btn_y + 2, 60, 74, 0.12, 0.16, 0.15, 1.0);
                     if (ut == .Infantry) {
-                        sprite_renderer_draw_filled_circle(renderer, ctx, btn_x + 32, vh - 72, 7, 0.9, 0.75, 0.6, 1.0);
-                        sprite_renderer_draw_rect(renderer, ctx, btn_x + 24, vh - 64, 16, 18, 0.25, 0.45, 0.85, 1.0);
+                        sprite_renderer_draw_filled_circle(renderer, ctx, btn_x + 32, btn_y + 22, 6.5, 0.9, 0.75, 0.6, 1.0);
+                        sprite_renderer_draw_rect(renderer, ctx, btn_x + 24, btn_y + 29, 16, 16, 0.25, 0.45, 0.85, 1.0);
                     } else {
-                        sprite_renderer_draw_rect(renderer, ctx, btn_x + 18, vh - 74, 24, 20, 0.95, 0.78, 0.15, 1.0);
-                        sprite_renderer_draw_rect(renderer, ctx, btn_x + 42, vh - 76, 6, 24, 0.78, 0.78, 0.82, 1.0);
+                        sprite_renderer_draw_rect(renderer, ctx, btn_x + 18, btn_y + 18, 24, 18, 0.95, 0.78, 0.15, 1.0);
+                        sprite_renderer_draw_rect(renderer, ctx, btn_x + 42, btn_y + 16, 5, 22, 0.78, 0.78, 0.82, 1.0);
                     }
-                    drawNumber(renderer, ctx, btn_x + 8, vh - 44, cost, if (can_afford) 0.95 else 0.7, if (can_afford) 0.82 else 0.25, 0.1);
+                    if (hotkeys[btn_i].len > 0) drawText(renderer, ctx, btn_x + 5, btn_y + 5, hotkeys[btn_i], 1.2, 0.7, 0.85, 1.0, 0.95);
+                    const short = if (ut == .Infantry) "INF" else "DOZER";
+                    drawTextCentered(renderer, ctx, btn_x + 32, btn_y + 51, short, 1.15, 0.9, 0.92, 0.96, 1.0);
+                    var cbuf: [16]u8 = undefined;
+                    const cstr = std.fmt.bufPrint(&cbuf, "${d}", .{stats.cost}) catch "";
+                    drawTextCentered(renderer, ctx, btn_x + 32, btn_y + 64, cstr, 1.15, if (can_afford) 0.96 else 0.9, if (can_afford) 0.84 else 0.25, 0.15, 1.0);
+
+                    if (hovered) {
+                        const uname = game.types.getUnitName(ut, state.game_state.player_faction);
+                        tooltip_text = std.fmt.bufPrint(&tooltip_buf, "{s} | COST ${d} | HP {d:.0} | DMG {d:.0}", .{ uname, stats.cost, stats.health, stats.damage }) catch uname;
+                    }
                 }
             } else if (building.building_type == .WarFactory) {
                 const roster = getWarFactoryRoster(state.game_state.player_faction);
                 for (roster, 0..) |ut, btn_i| {
                     const btn_x: f32 = 16 + @as(f32, @floatFromInt(btn_i)) * 70;
-                    const cost = game.types.getUnitStats(ut, state.game_state.player_faction).cost;
-                    const can_afford = state.game_state.player_money >= cost;
-                    sprite_renderer_draw_rect(renderer, ctx, btn_x, vh - 90, 64, 64, 0.25, if (can_afford) 0.35 else 0.18, if (can_afford) 0.48 else 0.2, 1.0);
-                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 2, vh - 88, 60, 60, 0.13, 0.16, 0.22, 1.0);
+                    const btn_y: f32 = vh - 92;
+                    const stats = game.types.getUnitStats(ut, state.game_state.player_faction);
+                    const can_afford = state.game_state.player_money >= stats.cost;
+                    const hovered = state.current_mouse_x >= btn_x and state.current_mouse_x <= btn_x + 64 and
+                        state.current_mouse_y >= btn_y and state.current_mouse_y <= btn_y + 78;
+
+                    sprite_renderer_draw_rect(renderer, ctx, btn_x, btn_y, 64, 78, if (hovered) 0.95 else 0.25, if (hovered) 0.8 else if (can_afford) 0.4 else 0.18, if (can_afford) 0.55 else 0.22, 1.0);
+                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 2, btn_y + 2, 60, 74, 0.12, 0.15, 0.21, 1.0);
                     if (ut == .Comanche) {
-                        sprite_renderer_draw_filled_circle(renderer, ctx, btn_x + 32, vh - 66, 10, 0.3, 0.5, 0.85, 1.0);
-                        sprite_renderer_draw_line(renderer, ctx, btn_x + 12, vh - 66, btn_x + 52, vh - 66, 3, 0.85, 0.88, 0.9, 1.0);
+                        sprite_renderer_draw_filled_circle(renderer, ctx, btn_x + 32, btn_y + 28, 9, 0.3, 0.55, 0.9, 1.0);
+                        sprite_renderer_draw_line(renderer, ctx, btn_x + 12, btn_y + 28, btn_x + 52, btn_y + 28, 2.5, 0.88, 0.9, 0.94, 1.0);
                     } else if (ut == .Worker) {
-                        sprite_renderer_draw_rect(renderer, ctx, btn_x + 18, vh - 74, 24, 20, 0.95, 0.78, 0.15, 1.0);
+                        sprite_renderer_draw_rect(renderer, ctx, btn_x + 18, btn_y + 18, 24, 18, 0.95, 0.78, 0.15, 1.0);
                     } else {
                         const fcol = getFactionColors(state.game_state.player_faction);
-                        sprite_renderer_draw_rect(renderer, ctx, btn_x + 12, vh - 72, 40, 20, fcol.r, fcol.g, fcol.b, 1.0);
-                        sprite_renderer_draw_rect(renderer, ctx, btn_x + 22, vh - 80, 20, 14, fcol.r * 0.75, fcol.g * 0.75, fcol.b * 0.75, 1.0);
+                        sprite_renderer_draw_rect(renderer, ctx, btn_x + 12, btn_y + 22, 40, 18, fcol.r, fcol.g, fcol.b, 1.0);
+                        sprite_renderer_draw_rect(renderer, ctx, btn_x + 22, btn_y + 14, 20, 12, fcol.r * 0.75, fcol.g * 0.75, fcol.b * 0.75, 1.0);
                     }
-                    drawNumber(renderer, ctx, btn_x + 6, vh - 44, cost, if (can_afford) 0.95 else 0.7, if (can_afford) 0.82 else 0.25, 0.1);
+                    if (hotkeys[btn_i].len > 0) drawText(renderer, ctx, btn_x + 5, btn_y + 5, hotkeys[btn_i], 1.2, 0.7, 0.85, 1.0, 0.95);
+                    const uname = game.types.getUnitName(ut, state.game_state.player_faction);
+                    const short = uname[0..@min(uname.len, 7)];
+                    drawTextCentered(renderer, ctx, btn_x + 32, btn_y + 51, short, 1.1, 0.9, 0.92, 0.96, 1.0);
+                    var cbuf: [16]u8 = undefined;
+                    const cstr = std.fmt.bufPrint(&cbuf, "${d}", .{stats.cost}) catch "";
+                    drawTextCentered(renderer, ctx, btn_x + 32, btn_y + 64, cstr, 1.15, if (can_afford) 0.96 else 0.9, if (can_afford) 0.84 else 0.25, 0.15, 1.0);
+
+                    if (hovered) {
+                        tooltip_text = std.fmt.bufPrint(&tooltip_buf, "{s} | COST ${d} | HP {d:.0} | DMG {d:.0}", .{ uname, stats.cost, stats.health, stats.damage }) catch uname;
+                    }
                 }
             } else if (building.building_type == .CommandCenter) {
                 const btypes = [_]game.BuildingType{ .PowerPlant, .Barracks, .WarFactory, .SupplyCenter, .DefenseTurret };
+                const labels = [_][]const u8{ "POWER", "BKS", "WARFAC", "SUPPLY", "TURRET" };
                 const colors = [_][3]f32{
-                    .{ 0.85, 0.85, 0.25 }, // PowerPlant
-                    .{ 0.3, 0.6, 0.3 }, // Barracks
-                    .{ 0.4, 0.45, 0.6 }, // WarFactory
-                    .{ 0.8, 0.55, 0.25 }, // SupplyCenter
-                    .{ 0.75, 0.3, 0.3 }, // DefenseTurret
+                    .{ 0.85, 0.85, 0.25 },
+                    .{ 0.3, 0.65, 0.3 },
+                    .{ 0.38, 0.48, 0.72 },
+                    .{ 0.85, 0.55, 0.22 },
+                    .{ 0.85, 0.28, 0.26 },
                 };
 
                 for (btypes, 0..) |bt, btn_i| {
                     const btn_x: f32 = 16 + @as(f32, @floatFromInt(btn_i)) * 70;
+                    const btn_y: f32 = vh - 92;
                     const col = colors[btn_i];
-                    const cost = game.types.getBuildingStats(bt).cost;
-                    const can_afford = state.game_state.player_money >= cost;
+                    const stats = game.types.getBuildingStats(bt);
+                    const can_afford = state.game_state.player_money >= stats.cost;
+                    const hovered = state.current_mouse_x >= btn_x and state.current_mouse_x <= btn_x + 64 and
+                        state.current_mouse_y >= btn_y and state.current_mouse_y <= btn_y + 78;
 
-                    sprite_renderer_draw_rect(renderer, ctx, btn_x, vh - 90, 64, 64, if (can_afford) 0.35 else 0.22, 0.3, 0.35, 1.0);
-                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 2, vh - 88, 60, 60, 0.15, 0.16, 0.2, 1.0);
-                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 12, vh - 72, 40, 24, col[0], col[1], col[2], 1.0);
-                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 18, vh - 81, 28, 11, col[0] * 0.8, col[1] * 0.8, col[2] * 0.8, 1.0);
-                    drawNumber(renderer, ctx, btn_x + 6, vh - 44, cost, if (can_afford) 0.95 else 0.7, if (can_afford) 0.82 else 0.25, 0.1);
+                    sprite_renderer_draw_rect(renderer, ctx, btn_x, btn_y, 64, 78, if (hovered) 0.95 else 0.35, if (hovered) 0.8 else 0.32, 0.38, 1.0);
+                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 2, btn_y + 2, 60, 74, 0.14, 0.15, 0.19, 1.0);
+                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 12, btn_y + 22, 40, 20, col[0], col[1], col[2], 1.0);
+                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 18, btn_y + 13, 28, 10, col[0] * 0.8, col[1] * 0.8, col[2] * 0.8, 1.0);
+                    if (hotkeys[btn_i].len > 0) drawText(renderer, ctx, btn_x + 5, btn_y + 5, hotkeys[btn_i], 1.2, 0.7, 0.85, 1.0, 0.95);
+                    drawTextCentered(renderer, ctx, btn_x + 32, btn_y + 51, labels[btn_i], 1.1, 0.9, 0.92, 0.96, 1.0);
+                    var cbuf: [16]u8 = undefined;
+                    const cstr = std.fmt.bufPrint(&cbuf, "${d}", .{stats.cost}) catch "";
+                    drawTextCentered(renderer, ctx, btn_x + 32, btn_y + 64, cstr, 1.15, if (can_afford) 0.96 else 0.9, if (can_afford) 0.84 else 0.25, 0.15, 1.0);
+
+                    if (hovered) {
+                        const bname = game.types.getBuildingName(bt, state.game_state.player_faction);
+                        tooltip_text = std.fmt.bufPrint(&tooltip_buf, "BUILD {s} | COST ${d} | PWR {d}", .{ bname, stats.cost, stats.power }) catch bname;
+                    }
                 }
-                // Slot 5: Train Worker/Dozer directly from Command Center!
+                // Slot 5: Train Worker/Dozer directly from Command Center
                 const w_btn_x: f32 = 16 + 5 * 70;
-                const w_cost = game.types.getUnitStats(.Worker, state.game_state.player_faction).cost;
-                const w_afford = state.game_state.player_money >= w_cost;
-                sprite_renderer_draw_rect(renderer, ctx, w_btn_x, vh - 90, 64, 64, 0.35, 0.32, 0.2, 1.0);
-                sprite_renderer_draw_rect(renderer, ctx, w_btn_x + 2, vh - 88, 60, 60, 0.16, 0.15, 0.12, 1.0);
-                sprite_renderer_draw_rect(renderer, ctx, w_btn_x + 18, vh - 74, 24, 20, 0.95, 0.78, 0.15, 1.0);
-                sprite_renderer_draw_rect(renderer, ctx, w_btn_x + 42, vh - 76, 6, 24, 0.78, 0.78, 0.82, 1.0);
-                drawNumber(renderer, ctx, w_btn_x + 6, vh - 44, w_cost, if (w_afford) 0.95 else 0.7, if (w_afford) 0.82 else 0.25, 0.1);
+                const w_btn_y: f32 = vh - 92;
+                const w_stats = game.types.getUnitStats(.Worker, state.game_state.player_faction);
+                const w_afford = state.game_state.player_money >= w_stats.cost;
+                const w_hover = state.current_mouse_x >= w_btn_x and state.current_mouse_x <= w_btn_x + 64 and
+                    state.current_mouse_y >= w_btn_y and state.current_mouse_y <= w_btn_y + 78;
+                sprite_renderer_draw_rect(renderer, ctx, w_btn_x, w_btn_y, 64, 78, if (w_hover) 0.95 else 0.38, if (w_hover) 0.8 else 0.34, 0.22, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, w_btn_x + 2, w_btn_y + 2, 60, 74, 0.15, 0.14, 0.12, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, w_btn_x + 18, w_btn_y + 18, 24, 18, 0.95, 0.78, 0.15, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, w_btn_x + 42, w_btn_y + 16, 5, 22, 0.78, 0.78, 0.82, 1.0);
+                drawTextCentered(renderer, ctx, w_btn_x + 32, w_btn_y + 51, "DOZER", 1.1, 0.92, 0.92, 0.96, 1.0);
+                var wcbuf: [16]u8 = undefined;
+                const wcstr = std.fmt.bufPrint(&wcbuf, "${d}", .{w_stats.cost}) catch "";
+                drawTextCentered(renderer, ctx, w_btn_x + 32, w_btn_y + 64, wcstr, 1.15, if (w_afford) 0.96 else 0.9, if (w_afford) 0.84 else 0.25, 0.15, 1.0);
+                if (w_hover) {
+                    tooltip_text = std.fmt.bufPrint(&tooltip_buf, "TRAIN WORKER/DOZER | COST ${d} | HARVESTS & SPEEDS BUILD", .{w_stats.cost}) catch "";
+                }
             }
         }
     }
 
-    // Empty buttons
-    for (0..6) |i| {
-        const btn_x: f32 = 20 + @as(f32, @floatFromInt(i)) * 70;
-        if (state.game_state.selected_building_index == null) {
-            sprite_renderer_draw_rect(renderer, ctx, btn_x, vh - 90, 60, 60, 0.25, 0.25, 0.3, 1.0);
-            sprite_renderer_draw_rect(renderer, ctx, btn_x + 2, vh - 88, 56, 56, 0.15, 0.15, 0.2, 1.0);
+    // Empty slots when no building selected
+    if (state.game_state.selected_building_index == null) {
+        for (0..6) |i| {
+            const btn_x: f32 = 16 + @as(f32, @floatFromInt(i)) * 70;
+            sprite_renderer_draw_rect(renderer, ctx, btn_x, vh - 92, 64, 78, 0.22, 0.24, 0.29, 0.8);
+            sprite_renderer_draw_rect(renderer, ctx, btn_x + 2, vh - 90, 60, 74, 0.12, 0.13, 0.17, 0.9);
         }
+    }
+
+    // Hover Tooltip Bar right above control panel
+    if (tooltip_text) |tt| {
+        const tw = font.measureWidth(tt, 1.45) + 20.0;
+        sprite_renderer_draw_rect(renderer, ctx, 16, vh - 130, tw, 22, 0.06, 0.08, 0.12, 0.94);
+        sprite_renderer_draw_rect(renderer, ctx, 16, vh - 130, tw, 2, 0.95, 0.78, 0.2, 0.95);
+        drawText(renderer, ctx, 26, vh - 124, tt, 1.45, 0.95, 0.96, 0.98, 1.0);
     }
 }
 
@@ -2598,13 +2917,18 @@ pub fn main() !void {
             break;
         }
 
-        // Check for menu actions (New Game / Restart)
-        if (macos_window_should_new_game() or macos_window_should_restart()) {
+        // Check for menu actions (New Game -> Main Menu / Restart -> Restart match)
+        if (macos_window_should_new_game()) {
+            macos_window_set_paused(false);
+            state.in_main_menu = true;
+        }
+        if (macos_window_should_restart()) {
+            state.in_main_menu = false;
             state.reset();
         }
 
         // Sync menu toggles
-        if (window.key_p_pressed) {
+        if (window.key_p_pressed and !state.in_main_menu) {
             macos_window_set_paused(!macos_window_is_paused());
         }
         if (window.key_f_pressed) {
@@ -2612,6 +2936,7 @@ pub fn main() !void {
         }
         if (window.key_m_pressed) {
             macos_audio_set_muted(!macos_audio_is_muted());
+            state.notifyEva(if (macos_audio_is_muted()) "AUDIO MUTED" else "AUDIO ENABLED", false);
         }
         if (window.key_plus_pressed) {
             const spd = macos_window_get_game_speed();
@@ -2625,7 +2950,7 @@ pub fn main() !void {
         state.show_health_bars = macos_window_show_health_bars();
         state.show_minimap = macos_window_show_minimap();
 
-        if (macos_window_should_select_all()) {
+        if (macos_window_should_select_all() and !state.in_main_menu) {
             state.clearMultiSelection();
             state.game_state.clearSelection();
             for (state.game_state.unit_manager.getUnits(), 0..) |unit, i| {
@@ -2639,7 +2964,7 @@ pub fn main() !void {
         const game_speed = macos_window_get_game_speed();
 
         handleInput(&state, &window, dt);
-        if (!is_paused and !state.victory_checker.isGameOver()) {
+        if (!state.in_main_menu and !is_paused and !state.victory_checker.isGameOver()) {
             updateGame(&state, dt * game_speed);
         }
         renderGame(&renderer, &state);
