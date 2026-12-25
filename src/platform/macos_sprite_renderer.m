@@ -347,10 +347,20 @@ RenderContext sprite_renderer_begin_frame(SpriteRenderer *renderer) {
         NSLog(@"Layer contents scale: %f", layer.contentsScale);
     }
 
-    // Sync drawable size with live window bounds (supports resizing cleanly)
+    // Sync Retina backing scale factor (handles dragging window across displays!) and live drawable size
     CGFloat scale = layer.contentsScale;
+    id layerDelegate = layer.delegate;
+    if (layerDelegate && [layerDelegate isKindOfClass:[NSView class]]) {
+        NSWindow *ownerWindow = [(NSView *)layerDelegate window];
+        if (ownerWindow && ownerWindow.backingScaleFactor > 0) {
+            scale = ownerWindow.backingScaleFactor;
+        }
+    }
     if (scale <= 0) scale = [[NSScreen mainScreen] backingScaleFactor];
     if (scale <= 0) scale = 1.0;
+    if (fabs(layer.contentsScale - scale) > 0.01) {
+        layer.contentsScale = scale;
+    }
 
     CGSize boundsSize = layer.bounds.size;
     if (boundsSize.width > 0 && boundsSize.height > 0) {

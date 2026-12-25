@@ -132,6 +132,7 @@ typedef struct {
 @property (nonatomic, assign) BOOL shouldPauseGame;
 @property (nonatomic, assign) BOOL shouldSelectAll;
 @property (nonatomic, assign) BOOL windowClosed;
+@property (nonatomic, assign) BOOL didResignKey;
 @property (nonatomic, assign) BOOL isPaused;
 @property (nonatomic, assign) float gameSpeed;  // 1.0 = normal, 0.5 = slow, 2.0 = fast
 @property (nonatomic, assign) BOOL showFogOfWar;
@@ -152,6 +153,7 @@ typedef struct {
         _isPaused = NO;
         _shouldSelectAll = NO;
         _windowClosed = NO;
+        _didResignKey = NO;
     }
     return self;
 }
@@ -173,6 +175,11 @@ typedef struct {
 - (void)windowWillClose:(NSNotification *)notification {
     (void)notification;
     self.windowClosed = YES;
+}
+
+- (void)windowDidResignKey:(NSNotification *)notification {
+    (void)notification;
+    self.didResignKey = YES;
 }
 
 - (void)terminate:(id)sender {
@@ -245,26 +252,26 @@ typedef struct {
     [alert setMessageText:@"Controls"];
     [alert setInformativeText:
         @"Camera:\n"
-        @"  WASD / Arrow Keys / Trackpad Scroll - Pan camera\n"
+        @"  WASD / Arrow Keys / Trackpad Scroll / Edge Scroll - Pan camera\n"
         @"  Middle Mouse Drag / Minimap Click - Pan camera\n"
-        @"  Space / H - Center on Command Center\n"
+        @"  H - Center on Command Center | Space - Jump to Last Alert\n"
         @"\n"
         @"Unit Control:\n"
-        @"  Left Click / Drag - Select / Box Select\n"
+        @"  Left Click / Drag - Select / Smart Box Select\n"
         @"  Double Click - Select all of same unit type\n"
-        @"  Shift+Click - Add to selection\n"
-        @"  Right Click - Move / Attack / Harvest / Rally\n"
+        @"  Shift+Click - Add to selection | Shift+Click Build Card - Queue 5x\n"
+        @"  Right Click - Move / Attack / Harvest / Build / Rally\n"
         @"  G + Click or Shift+Right Click - Attack-Move\n"
-        @"  X - Stop units | Tab - Cycle workers/buildings\n"
+        @"  K - Hold Position | X - Stop | Tab - Cycle workers/buildings\n"
         @"\n"
-        @"Control Groups:\n"
-        @"  Ctrl+1-9 or Option+1-9 - Assign group\n"
-        @"  1-9 - Recall group\n"
+        @"Control Groups & Generals Powers:\n"
+        @"  Ctrl+1-9 or Option+1-9 - Assign group | 1-9 - Recall (2x to center)\n"
+        @"  V - Spy Satellite Recon | B - Faction Superweapon Strike\n"
         @"\n"
         @"Buildings & Game:\n"
         @"  Q/E/Z/C - Quick-build/train slots 1-4\n"
         @"  R - Repair selected building | Delete - Sell building\n"
-        @"  P - Pause | +/- Speed | F - Fog | M - Mute | Esc - Cancel"];
+        @"  I - Tactical Intel | N - Next Track | P - Pause | +/- Speed | F - Fog | M - Mute"];
     [alert setAlertStyle:NSAlertStyleInformational];
     [alert addButtonWithTitle:@"OK"];
     [alert runModal];
@@ -645,6 +652,22 @@ bool macos_window_poll_events(MacOSWindow *window) {
             return false;
         }
 
+        // Clear held keys & mouse buttons when window loses focus so camera never gets stuck panning!
+        if (g_appDelegate && g_appDelegate.didResignKey) {
+            g_appDelegate.didResignKey = NO;
+            window->key_up = false;
+            window->key_down = false;
+            window->key_left = false;
+            window->key_right = false;
+            window->key_w = false;
+            window->key_a = false;
+            window->key_s = false;
+            window->key_d = false;
+            window->mouse_left_down = false;
+            window->mouse_right_down = false;
+            window->mouse_middle_down = false;
+        }
+
         if (ns_window) {
             NSRect contentRect = [[ns_window contentView] frame];
             window->width = (float)contentRect.size.width;
@@ -822,6 +845,22 @@ bool macos_window_poll_events(MacOSWindow *window) {
         if (g_appDelegate && g_appDelegate.windowClosed) {
             window->should_close = true;
             return false;
+        }
+
+        // Clear held keys & mouse buttons when window loses focus so camera never gets stuck panning!
+        if (g_appDelegate && g_appDelegate.didResignKey) {
+            g_appDelegate.didResignKey = NO;
+            window->key_up = false;
+            window->key_down = false;
+            window->key_left = false;
+            window->key_right = false;
+            window->key_w = false;
+            window->key_a = false;
+            window->key_s = false;
+            window->key_d = false;
+            window->mouse_left_down = false;
+            window->mouse_right_down = false;
+            window->mouse_middle_down = false;
         }
 
         return !window->should_close;

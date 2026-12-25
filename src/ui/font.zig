@@ -57,6 +57,12 @@ fn getGlyph(c: u8) [7]u5 {
         '&' => .{ 0b01100, 0b10010, 0b10100, 0b01000, 0b10101, 0b10010, 0b01101 },
         '*' => .{ 0b00000, 0b10101, 0b01110, 0b11111, 0b01110, 0b10101, 0b00000 },
         '>' => .{ 0b10000, 0b01000, 0b00100, 0b00010, 0b00100, 0b01000, 0b10000 },
+        '<' => .{ 0b00001, 0b00010, 0b00100, 0b01000, 0b00100, 0b00010, 0b00001 },
+        '=' => .{ 0b00000, 0b00000, 0b11111, 0b00000, 0b11111, 0b00000, 0b00000 },
+        '\'' => .{ 0b00100, 0b00100, 0b01000, 0b00000, 0b00000, 0b00000, 0b00000 },
+        '"' => .{ 0b01010, 0b01010, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000 },
+        '_' => .{ 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b11111 },
+        '#' => .{ 0b01010, 0b11111, 0b01010, 0b01010, 0b11111, 0b01010, 0b00000 },
         '?' => .{ 0b01110, 0b10001, 0b00010, 0b00100, 0b00100, 0b00000, 0b00100 },
         '|' => .{ 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100 },
         else => .{ 0, 0, 0, 0, 0, 0, 0 },
@@ -134,4 +140,7 @@ test "bitmap font measures widths and handles lowercase" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.0), measureWidth("", 2.0), 0.01);
     try std.testing.expectApproxEqAbs(@as(f32, 34.0), measureWidth("USA", 2.0), 0.01);
     try std.testing.expectEqual(getGlyph('A'), getGlyph('a'));
+    // Punctuation like apostrophe and equals must render non-empty pixels
+    try std.testing.expect(getGlyph('\'')[0] != 0);
+    try std.testing.expect(getGlyph('=')[2] != 0);
 }
