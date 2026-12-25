@@ -1416,38 +1416,66 @@ const MainState = struct {
         playAudioCue(.UnitMove, self.game_state.player_faction);
     }
 
-    // Tactical Retreat (R = full squad fallback to HQ; Shift+R = extract wounded <50% HP units only!)
+    // Tactical Retreat (R = full squad fallback to nearest repair/heal structure; Shift+R = extract wounded <50% HP only!)
     pub fn retreatSelectedUnits(self: *MainState, wounded_only: bool) usize {
-        var home_x: f32 = 220.0;
-        var home_y: f32 = 220.0;
-        var found_home = false;
+        var cc_x: f32 = 220.0;
+        var cc_y: f32 = 220.0;
+        var found_cc = false;
         for (self.game_state.building_manager.getBuildings()) |b| {
             if (!b.is_alive or b.faction != self.game_state.player_faction) continue;
             if (b.building_type == .CommandCenter) {
-                home_x = b.centerX() + 75.0;
-                home_y = b.centerY() + 75.0;
-                found_home = true;
+                cc_x = b.centerX() + 75.0;
+                cc_y = b.centerY() + 75.0;
+                found_cc = true;
                 break;
             }
-            if (!found_home and b.building_type == .SupplyCenter) {
-                home_x = b.centerX();
-                home_y = b.centerY() + 60.0;
-                found_home = true;
+            if (!found_cc and b.building_type == .SupplyCenter) {
+                cc_x = b.centerX();
+                cc_y = b.centerY() + 60.0;
+                found_cc = true;
             }
         }
         var retreated: usize = 0;
+        var marker_x: f32 = cc_x;
+        var marker_y: f32 = cc_y;
         for (self.selected_units[0..self.selected_unit_count]) |idx| {
             if (self.game_state.unit_manager.getUnit(idx)) |u| {
                 if (!u.is_alive) continue;
                 if (wounded_only and u.health >= u.max_health * 0.50) continue;
-                const off_x = @as(f32, @floatFromInt(@mod(@as(i32, @intCast(retreated)), 4))) * 32.0 - 48.0;
-                const off_y = @as(f32, @floatFromInt(retreated / 4)) * 32.0 - 16.0;
+                // Route vehicles to nearest War Factory (+24 HP/s auto-repair) and infantry to Barracks (+16 HP/s heal)!
+                const pref_type: game.BuildingType = if (u.unit_type == .Infantry)
+                    .Barracks
+                else if (u.unit_type == .Worker)
+                    .CommandCenter
+                else
+                    .WarFactory;
+                var home_x: f32 = cc_x;
+                var home_y: f32 = cc_y;
+                var best_d2: f32 = 1e12;
+                for (self.game_state.building_manager.getBuildings()) |b| {
+                    if (!b.is_alive or b.faction != self.game_state.player_faction or b.building_type != pref_type) continue;
+                    const dx = b.centerX() - u.x;
+                    const dy = b.centerY() - u.y;
+                    const d2 = dx * dx + dy * dy;
+                    if (d2 < best_d2) {
+                        best_d2 = d2;
+                        const sp = b.getSpawnPoint();
+                        home_x = sp.x;
+                        home_y = sp.y;
+                    }
+                }
+                const off_x = @as(f32, @floatFromInt(@mod(@as(i32, @intCast(retreated)), 4))) * 28.0 - 42.0;
+                const off_y = @as(f32, @floatFromInt(retreated / 4)) * 28.0 - 14.0;
                 u.moveToPath(&self.nav_grid, home_x + off_x, home_y + off_y, false);
+                if (retreated == 0) {
+                    marker_x = home_x;
+                    marker_y = home_y;
+                }
                 retreated += 1;
             }
         }
         if (retreated > 0) {
-            self.addOrderMarker(home_x, home_y, false);
+            self.addOrderMarker(marker_x, marker_y, false);
             playAudioCue(.UnitMove, self.game_state.player_faction);
         }
         return retreated;
@@ -1881,14 +1909,27 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
         return;
     }
 
-    // Handle placement mode
+    // Handle placement mode (hold Shift while clicking to chain-place multiple structures!)
     if (state.construction_manager.isPlacing()) {
         if (left_clicked and mouse_y > 40 and mouse_y < hud_top and !in_minimap) {
+            const placed_type: ?game.BuildingType = if (state.construction_manager.current_placement) |p| p.building_type else null;
             if (state.construction_manager.confirmPlacement()) |site_idx| {
                 if (state.construction_manager.getSite(site_idx)) |site| {
                     state.dispatchWorkerToSite(site.centerX(), site.centerY());
                 }
-                state.notifyEva("CONSTRUCTION STARTED - DOZER DISPATCHED", false);
+                if (window.key_shift and placed_type != null) {
+                    const next_btype = placed_type.?;
+                    const next_cost = game.types.getBuildingStats(next_btype).cost;
+                    if (state.game_state.player_money >= next_cost and state.construction_manager.count < game.MAX_CONSTRUCTION_SITES) {
+                        state.game_state.player_money -= next_cost;
+                        state.construction_manager.startPlacement(next_btype, state.game_state.player_faction);
+                        state.notifyEva("SITE PLACED - SHIFT-CLICK NEXT OR R-CLICK TO CANCEL", false);
+                    } else {
+                        state.notifyEva("CONSTRUCTION STARTED - DOZER DISPATCHED", false);
+                    }
+                } else {
+                    state.notifyEva("CONSTRUCTION STARTED - DOZER DISPATCHED", false);
+                }
                 playAudioCue(.BuildStart, state.game_state.player_faction);
             } else {
                 state.notifyEva("CANNOT BUILD HERE", true);
@@ -4617,6 +4658,29 @@ fn renderBuildings(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const
             const pulse: f32 = 0.55 + 0.35 * @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.18 + building.x);
             sprite_renderer_draw_filled_circle(renderer, ctx, cx - 6, cy - 4, 12, 0.15, 0.14, 0.14, 0.55);
             sprite_renderer_draw_filled_circle(renderer, ctx, cx - 4, cy - 2, 7, 1.0, 0.45, 0.08, pulse);
+        }
+
+        // Live green repair/medical tether beams from War Factory, Barracks & Command Center onto healing units!
+        if (building.faction == state.game_state.player_faction and
+            (building.building_type == .WarFactory or building.building_type == .Barracks or building.building_type == .CommandCenter))
+        {
+            const bwx = building.centerX();
+            const bwy = building.centerY();
+            const beam_pulse: f32 = 0.55 + 0.35 * @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.25);
+            for (state.game_state.unit_manager.units[0..state.game_state.unit_manager.count]) |u| {
+                if (!u.is_alive or u.faction != building.faction or u.health >= u.max_health) continue;
+                const is_inf = u.unit_type == .Infantry or u.unit_type == .Worker;
+                if (building.building_type == .CommandCenter and u.unit_type != .Worker) continue;
+                if (building.building_type == .Barracks and !is_inf) continue;
+                if (building.building_type == .WarFactory and is_inf) continue;
+                if (u.distanceToPoint(bwx, bwy) <= 135.0) {
+                    const ux = state.worldToScreenX(u.x);
+                    const uy = state.worldToScreenY(u.y);
+                    sprite_renderer_draw_line(renderer, ctx, cx, cy, ux, uy, 4.0, 0.16, 0.94, 0.42, 0.32 * beam_pulse);
+                    sprite_renderer_draw_line(renderer, ctx, cx, cy, ux, uy, 1.8, 0.72, 1.0, 0.82, 0.85 * beam_pulse);
+                    sprite_renderer_draw_filled_circle(renderer, ctx, ux, uy, 5.0, 0.25, 0.98, 0.48, 0.65 * beam_pulse);
+                }
+            }
         }
 
         // On-building live production progress bar for EVERY producing building simultaneously!
