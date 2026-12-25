@@ -414,6 +414,7 @@ const MainState = struct {
     menu_faction: game.Faction,
     menu_difficulty: game.Difficulty,
     menu_map: game.MapType,
+    menu_victory_mode: game.VictoryCondition,
     current_map: game.MapType,
     match_time: f32,
     units_trained: u32,
@@ -510,6 +511,7 @@ const MainState = struct {
             .menu_faction = .USA,
             .menu_difficulty = .Normal,
             .menu_map = .DesertFury,
+            .menu_victory_mode = .DestroyAllEnemyCommandCenters,
             .current_map = .DesertFury,
             .match_time = 0,
             .units_trained = 0,
@@ -636,6 +638,7 @@ const MainState = struct {
 
         self.construction_manager = game.ConstructionManager.init();
         self.victory_checker = game.VictoryChecker.init();
+        self.victory_checker.victory_condition = self.menu_victory_mode;
         self.powers = game.GeneralsPowers.init(faction);
         self.crate_manager = game.CrateManager.init();
         // Initial contested battlefield crates!
@@ -646,7 +649,10 @@ const MainState = struct {
         self.units_trained = 0;
         self.enemies_destroyed = 0;
         self.buildings_destroyed = 0;
-        self.eva_message = "SKIRMISH STARTED - DESTROY ENEMY COMMAND CENTERS";
+        self.eva_message = if (self.menu_victory_mode == .DestroyAllEnemyCommandCenters)
+            "SKIRMISH STARTED - DESTROY ENEMY COMMAND CENTERS"
+        else
+            "TOTAL WAR - DESTROY ALL ENEMY STRUCTURES!";
         self.eva_timer = 4.5;
         self.eva_is_alert = false;
         self.was_low_power = false;
@@ -1154,11 +1160,22 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                     playAudioCue(.UnitSelect, state.menu_faction);
                 }
             }
+            // Victory Mode toggle pills: COMMAND CTRS vs TOTAL WAR
+            const vm_y = cy + 144;
+            if (mouse_y >= vm_y and mouse_y <= vm_y + 30) {
+                if (mouse_x >= cx - 210 and mouse_x <= cx - 10) {
+                    state.menu_victory_mode = .DestroyAllEnemyCommandCenters;
+                    playAudioCue(.UnitSelect, state.menu_faction);
+                } else if (mouse_x >= cx + 10 and mouse_x <= cx + 210) {
+                    state.menu_victory_mode = .DestroyAllEnemyBuildings;
+                    playAudioCue(.UnitSelect, state.menu_faction);
+                }
+            }
             // Launch Skirmish button
             const launch_w: f32 = 280;
-            const launch_h: f32 = 52;
+            const launch_h: f32 = 50;
             const launch_x = cx - launch_w * 0.5;
-            const launch_y = cy + 148;
+            const launch_y = cy + 190;
             if (mouse_x >= launch_x and mouse_x <= launch_x + launch_w and mouse_y >= launch_y and mouse_y <= launch_y + launch_h) {
                 state.in_main_menu = false;
                 state.setupMatch(state.menu_faction, state.menu_difficulty);
@@ -2935,11 +2952,19 @@ fn renderMainMenu(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const 
         drawTextCentered(renderer, ctx, bx + mp_w * 0.5, mp_y + 11, mp.label(), 1.45, if (selected) 0.4 else 0.78, if (selected) 0.95 else 0.82, if (selected) 1.0 else 0.88, 1.0);
     }
 
+    // Victory Condition Toggle
+    const vm_y = cy + 144;
+    const is_hq = state.menu_victory_mode == .DestroyAllEnemyCommandCenters;
+    sprite_renderer_draw_rect(renderer, ctx, cx - 210, vm_y, 200, 30, if (is_hq) 0.25 else 0.11, if (is_hq) 0.32 else 0.13, if (is_hq) 0.42 else 0.17, 1.0);
+    drawTextCentered(renderer, ctx, cx - 110, vm_y + 10, "MODE: HQ DESTROY", 1.25, if (is_hq) 0.98 else 0.68, if (is_hq) 0.85 else 0.72, if (is_hq) 0.3 else 0.78, 1.0);
+    sprite_renderer_draw_rect(renderer, ctx, cx + 10, vm_y, 200, 30, if (!is_hq) 0.45 else 0.11, if (!is_hq) 0.18 else 0.13, if (!is_hq) 0.18 else 0.17, 1.0);
+    drawTextCentered(renderer, ctx, cx + 110, vm_y + 10, "MODE: TOTAL WAR", 1.25, if (!is_hq) 1.0 else 0.68, if (!is_hq) 0.65 else 0.72, if (!is_hq) 0.35 else 0.78, 1.0);
+
     // Launch Button
     const launch_w: f32 = 280;
-    const launch_h: f32 = 52;
+    const launch_h: f32 = 50;
     const launch_x = cx - launch_w * 0.5;
-    const launch_y = cy + 148;
+    const launch_y = cy + 190;
     const launch_hover = state.current_mouse_x >= launch_x and state.current_mouse_x <= launch_x + launch_w and
         state.current_mouse_y >= launch_y and state.current_mouse_y <= launch_y + launch_h;
     sprite_renderer_draw_rect(renderer, ctx, launch_x - 3, launch_y - 3, launch_w + 6, launch_h + 6, 1.0, 0.84, 0.22, 1.0);
@@ -3835,18 +3860,11 @@ fn renderGameOverOverlay(renderer: *SpriteRenderer, ctx: *RenderContext, state: 
     sprite_renderer_draw_rect(renderer, ctx, box_x, box_y, box_w, box_h, 0.09, 0.11, 0.15, 0.98);
 
     drawTextCentered(renderer, ctx, cx, box_y + 24, if (is_win) "VICTORY!" else "DEFEAT", 4.2, ar, ag, ab, 1.0);
-    drawTextCentered(
-        renderer,
-        ctx,
-        cx,
-        box_y + 66,
-        if (is_win) "ALL ENEMY COMMAND CENTERS DESTROYED" else "YOUR COMMAND CENTER WAS DESTROYED",
-        1.4,
-        0.82,
-        0.85,
-        0.9,
-        1.0,
-    );
+    const sub_msg: []const u8 = if (is_win)
+        (if (state.victory_checker.victory_condition == .DestroyAllEnemyCommandCenters) "ALL ENEMY COMMAND CENTERS DESTROYED" else "ALL ENEMY STRUCTURES ANNIHILATED")
+    else
+        (if (state.victory_checker.victory_condition == .DestroyAllEnemyCommandCenters) "YOUR COMMAND CENTER WAS DESTROYED" else "ALL YOUR STRUCTURES WERE DESTROYED");
+    drawTextCentered(renderer, ctx, cx, box_y + 66, sub_msg, 1.4, 0.82, 0.85, 0.9, 1.0);
 
     // Match statistics
     var buf: [64]u8 = undefined;
