@@ -214,11 +214,16 @@ zig build test-w3d
 
 - **Camera**: `WASD` / Arrow Keys / Trackpad two-finger scroll / Middle-mouse drag / Edge-of-screen scroll / Minimap click-drag / `H` (center on Command Center) / `Space` (jump to last radar alert)
 - **Selection**: Left-click / Combat-priority smart box drag / Double-click (all visible of same type) / `Shift+Click` (add) / `Cmd+A` or top-bar `ARMY` pill (select all combat units) / `Tab` or `DOZER` pill (cycle workers & buildings)
-- **Commands**: Right-click (move / focus-fire enemy unit or building / harvest supply pile / build construction site / set building rally point, including on minimap) / `G` + Click or `Shift+Right-Click` (Attack-Move) / `T` (Scatter squad to dodge artillery) / `K` (Hold Position) / `X` (Stop)
+- **Commands**: Right-click (move / focus-fire enemy unit or building / harvest supply pile / build construction site / set building rally point, including on minimap) / `G` + Click or `Shift+Right-Click` (Attack-Move) / `L` (cycle squad Formation: Line / Wedge / Dispersed) / `T` (Scatter squad to dodge artillery) / `K` (Hold Position) / `X` (Stop)
 - **Control Groups**: `Ctrl+1–9` or `Option+1–9` (assign) / `1–9` (recall; double-tap to center camera) / clickable group tabs
-- **Base & Production**: `F1`–`F4` (macro-select HQ / Barracks / War Factory / Supply Center without moving camera; press again to center) / Parallel per-building training across Barracks, War Factories & Command Centers / `Q`/`E`/`Z`/`C` (quick-build slots 1–4) / `Shift+Click` (queue 5× units) / Right-click queue bar or construction site (cancel & refund) / `R` (repair building) / `Delete` (sell building)
+- **Base & Production**: `F1`–`F4` (macro-select HQ / Barracks / War Factory / Supply Center without moving camera; press again to center) / Parallel per-building training across Barracks, War Factories & Command Centers / `Q`/`E`/`Z`/`C` (quick-build slots 1–4) / `Shift+Click` (queue 5× units) / Right-click queue bar or construction site (cancel & refund) / `R` (repair building; idle workers near HQ also auto-repair damaged structures) / `Delete` (sell building)
 - **Skirmish Modes & Doctrines**: `1v1 Duel`, `1v1v1 FFA`, and `1v2 Team` (allied AI) across 3 maps with HQ Destroy / Total War modes, USA Repair Drones & Paladin Point-Defense Lasers, China Horde Bonus & Overlord Propaganda Aura, and GLA Vehicle Salvage & Rebel Hole pop-outs
-- **Generals Powers & HUD**: `V` (Spy Satellite recon) / `B` (Faction Strike: Particle Cannon / Nuke Barrage / Scud Ambush) / `I` (Tactical Intel scoreboard) / `P` or `Esc` (Pause) / `+`/`-` or top-bar speed pill (`0.5×–4×`) / `F` (Fog of War) / `M` (Mute) / `[`/`]` (Volume) / `N` (Next music track)
+- **Generals Powers & HUD**: `V` (Spy Satellite recon) / `B` (Faction Strike: Particle Cannon / Nuke Barrage / Scud Ambush) / `I` (Tactical Intel scoreboard) / `?` (In-game Tactical Controls overlay) / `P` or `Esc` (Pause) / `+`/`-` or top-bar speed pill (`0.5×–4×`) / `F` (Fog of War) / `M` (Mute) / `[`/`]` (Volume) / `N` (Next music track)
+
+### Marketing Site & App Icon
+
+- Static marketing site in `docs/` (`docs/index.html`, `docs/styles.css`, `docs/app.js`, and bespoke key art under `docs/images/`) featuring dark/light themes, interactive faction dossiers, and command reference.
+- Native Apple HIG squircle macOS app icon bundled in `assets/icon/Generals.icns` and `packaging/Generals.icns`.
 
 ### Extract Game Assets
 

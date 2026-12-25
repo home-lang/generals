@@ -271,7 +271,7 @@ typedef struct {
         @"  Shift+Click - Add to selection | Shift+Click Build Card - Queue 5x\n"
         @"  Right Click - Move / Attack / Harvest / Build / Rally\n"
         @"  G + Click or Shift+Right Click - Attack-Move\n"
-        @"  K - Hold Position | T - Scatter | X - Stop | Tab - Cycle workers/buildings\n"
+        @"  K - Hold Position | L - Cycle Formation | T - Scatter | X - Stop | Tab - Cycle\n"
         @"\n"
         @"Control Groups & Generals Powers:\n"
         @"  Ctrl+1-9 or Option+1-9 - Assign group | 1-9 - Recall (2x to center)\n"
@@ -281,7 +281,7 @@ typedef struct {
         @"  F1/F2/F3/F4 - Select HQ / Barracks / War Factory / Supply Center (2x centers)\n"
         @"  Q/E/Z/C - Quick-build/train slots 1-4 | R-Click Site - Cancel (75% refund)\n"
         @"  R - Repair selected building | Delete - Sell building\n"
-        @"  I - Intel | N - Next Track | P/Esc - Pause | +/- Speed | F - Fog | M/[/] - Audio"];
+        @"  ? - Controls Overlay | I - Intel | N - Next Track | P/Esc - Pause | +/- Speed | F - Fog | M/[/] - Audio"];
     [alert setAlertStyle:NSAlertStyleInformational];
     [alert addButtonWithTitle:@"OK"];
     [alert runModal];
