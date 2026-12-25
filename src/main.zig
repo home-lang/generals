@@ -917,7 +917,7 @@ const MainState = struct {
             if (self.game_state.unit_manager.getUnit(w_idx)) |worker_u| {
                 worker_u.moveTo(site_x, site_y);
                 if (self.worker_manager.getWorkerData(w_idx)) |wd| {
-                    wd.state = .Idle; // Will resume harvesting automatically after site completes
+                    wd.assignBuildSite(site_x, site_y);
                 }
             }
         }
@@ -1530,6 +1530,38 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                 if (target_enemy_bld) |b_idx| {
                     state.focusFireBuilding(b_idx);
                 } else {
+                    // Check if right-clicking an active construction site with workers selected
+                    var clicked_site: ?usize = null;
+                    for (state.construction_manager.sites[0..state.construction_manager.count], 0..) |site, s_idx| {
+                        if (!site.is_active or site.faction != state.game_state.player_faction) continue;
+                        if (world_x >= site.x - 10 and world_x <= site.x + site.getWidth() + 10 and
+                            world_y >= site.y - 10 and world_y <= site.y + site.getHeight() + 10)
+                        {
+                            clicked_site = s_idx;
+                            break;
+                        }
+                    }
+
+                    if (clicked_site) |s_idx| {
+                        const site = state.construction_manager.sites[s_idx];
+                        var assigned_builder = false;
+                        for (state.selected_units[0..state.selected_unit_count]) |u_idx| {
+                            if (state.game_state.unit_manager.getUnit(u_idx)) |u| {
+                                if (u.is_alive and u.unit_type == .Worker) {
+                                    if (state.worker_manager.getWorkerData(u_idx)) |wd| {
+                                        wd.assignBuildSite(site.centerX(), site.centerY());
+                                        u.moveTo(site.centerX(), site.centerY());
+                                        assigned_builder = true;
+                                    }
+                                }
+                            }
+                        }
+                        if (assigned_builder) {
+                            state.addOrderMarker(site.centerX(), site.centerY(), false);
+                            return;
+                        }
+                    }
+
                     // Check if right-clicking a supply pile with workers selected
                     var clicked_pile: ?usize = null;
                     for (state.supply_manager.piles[0..state.supply_manager.count], 0..) |pile, p_idx| {
@@ -2001,7 +2033,43 @@ fn updateWorkers(state: *MainState, dt: f32) void {
                         worker.reset();
                     }
                 },
-                .Building => {},
+                .Building => {
+                    // Stay at construction site until it completes, emitting welding sparks!
+                    var site_exists = false;
+                    for (state.construction_manager.sites[0..state.construction_manager.count]) |site| {
+                        if (!site.is_active or site.faction != unit.faction) continue;
+                        const sdx = site.centerX() - worker.target_site_x;
+                        const sdy = site.centerY() - worker.target_site_y;
+                        if (sdx * sdx + sdy * sdy < 400.0) {
+                            site_exists = true;
+                            const dist = unit.distanceToPoint(site.centerX(), site.centerY());
+                            if (dist > 70.0) {
+                                unit.moveTo(site.centerX(), site.centerY());
+                            } else {
+                                unit.stop();
+                                unit.facePoint(site.centerX(), site.centerY());
+                                if (state.frame_count % 8 == 0) {
+                                    state.spawnParticle(
+                                        site.centerX() + (state.nextRandFloat() - 0.5) * 32.0,
+                                        site.centerY() + (state.nextRandFloat() - 0.5) * 28.0,
+                                        (state.nextRandFloat() - 0.5) * 45.0,
+                                        -25.0 - state.nextRandFloat() * 35.0,
+                                        3.0,
+                                        0.45,
+                                        0.92,
+                                        1.0,
+                                        0.35,
+                                    );
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    if (!site_exists) {
+                        // Construction finished! Automatically resume harvesting
+                        worker.state = .Idle;
+                    }
+                },
             }
         }
     }

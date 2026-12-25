@@ -96,6 +96,8 @@ pub const WorkerData = struct {
     state: WorkerState,
     target_pile: ?usize,
     target_building: ?usize, // Supply center to return to
+    target_site_x: f32,
+    target_site_y: f32,
     carried_resources: i32,
     max_carry: i32,
     harvest_timer: f32,
@@ -106,6 +108,8 @@ pub const WorkerData = struct {
             .state = .Idle,
             .target_pile = null,
             .target_building = null,
+            .target_site_x = 0,
+            .target_site_y = 0,
             .carried_resources = 0,
             .max_carry = 300, // Amount carried per trip
             .harvest_timer = 0,
@@ -113,10 +117,18 @@ pub const WorkerData = struct {
         };
     }
 
+    pub fn assignBuildSite(self: *WorkerData, x: f32, y: f32) void {
+        self.state = .Building;
+        self.target_site_x = x;
+        self.target_site_y = y;
+    }
+
     pub fn reset(self: *WorkerData) void {
         self.state = .Idle;
         self.target_pile = null;
         self.target_building = null;
+        self.target_site_x = 0;
+        self.target_site_y = 0;
         self.carried_resources = 0;
         self.harvest_timer = 0;
     }
