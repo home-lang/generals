@@ -63,6 +63,8 @@ const MacOSWindow = extern struct {
     key_k_pressed: bool,
     key_i_pressed: bool,
     key_t_pressed: bool,
+    key_l_pressed: bool,
+    key_slash_pressed: bool,
     key_f1_pressed: bool,
     key_f2_pressed: bool,
     key_f3_pressed: bool,
@@ -460,6 +462,28 @@ const UnitGroup = struct {
     }
 };
 
+const Formation = enum {
+    Line,
+    Wedge,
+    Dispersed,
+
+    pub fn label(self: Formation) []const u8 {
+        return switch (self) {
+            .Line => "LINE",
+            .Wedge => "WEDGE",
+            .Dispersed => "DISPERSED",
+        };
+    }
+
+    pub fn next(self: Formation) Formation {
+        return switch (self) {
+            .Line => .Wedge,
+            .Wedge => .Dispersed,
+            .Dispersed => .Line,
+        };
+    }
+};
+
 const MainState = struct {
     // Game logic state (from module)
     game_state: game.GameState,
@@ -498,9 +522,11 @@ const MainState = struct {
     // Combat system (projectiles, building combat, turrets, counters)
     combat_system: game.CombatSystem,
 
-    // Attack-move targeting mode & Tactical Intel overlay
+    // Attack-move targeting mode, Formation & Overlays
     attack_move_mode: bool,
     show_intel_overlay: bool,
+    show_help_overlay: bool,
+    formation: Formation,
 
     // Main menu, career stats & match stats
     in_main_menu: bool,
@@ -620,6 +646,8 @@ const MainState = struct {
             .combat_system = game.CombatSystem.init(),
             .attack_move_mode = false,
             .show_intel_overlay = false,
+            .show_help_overlay = false,
+            .formation = .Line,
             .in_main_menu = true,
             .menu_faction = .USA,
             .menu_difficulty = .Normal,
@@ -724,6 +752,7 @@ const MainState = struct {
         self.combat_system = game.CombatSystem.init();
         self.attack_move_mode = false;
         self.show_intel_overlay = false;
+        self.show_help_overlay = false;
 
         // Reset selection & groups
         self.selection_start_x = 0;
@@ -1225,7 +1254,7 @@ const MainState = struct {
         const right_x: f32 = -fwd_y;
         const right_y: f32 = fwd_x;
 
-        const spacing: f32 = 34.0;
+        const spacing: f32 = if (self.formation == .Dispersed) 58.0 else 34.0;
         const cols: usize = @max(1, @as(usize, @intFromFloat(@ceil(@sqrt(@as(f32, @floatFromInt(alive_n)) * 1.4)))));
         const rows: usize = (alive_n + cols - 1) / cols;
 
@@ -1233,10 +1262,25 @@ const MainState = struct {
         for (self.selected_units[0..self.selected_unit_count]) |idx| {
             if (self.game_state.unit_manager.getUnit(idx)) |unit| {
                 if (!unit.is_alive) continue;
-                const col = i % cols;
-                const row = i / cols;
-                const lateral = (@as(f32, @floatFromInt(col)) - @as(f32, @floatFromInt(cols - 1)) * 0.5) * spacing;
-                const depth = (@as(f32, @floatFromInt(rows - 1)) * 0.5 - @as(f32, @floatFromInt(row))) * spacing;
+                var lateral: f32 = 0;
+                var depth: f32 = 0;
+                if (self.formation == .Wedge) {
+                    // Classic armored V-spearhead formation pointing along travel direction!
+                    if (i == 0) {
+                        lateral = 0;
+                        depth = spacing * 0.6;
+                    } else {
+                        const rank: usize = (i + 1) / 2;
+                        const side: f32 = if (i % 2 == 1) -1.0 else 1.0;
+                        lateral = side * @as(f32, @floatFromInt(rank)) * spacing * 0.9;
+                        depth = spacing * 0.6 - @as(f32, @floatFromInt(rank)) * spacing * 0.85;
+                    }
+                } else {
+                    const col = i % cols;
+                    const row = i / cols;
+                    lateral = (@as(f32, @floatFromInt(col)) - @as(f32, @floatFromInt(cols - 1)) * 0.5) * spacing;
+                    depth = (@as(f32, @floatFromInt(rows - 1)) * 0.5 - @as(f32, @floatFromInt(row))) * spacing;
+                }
                 const dest_x = target_x + right_x * lateral + fwd_x * depth;
                 const dest_y = target_y + right_y * lateral + fwd_y * depth;
 
@@ -1792,9 +1836,22 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
         return; // Don't process other input while placing
     }
 
-    // Toggle Tactical Intel scoreboard overlay (I key)
+    // Toggle Tactical Intel scoreboard (I) & In-Game Controls Cheat-Sheet (? / /) & Formation cycle (L)
     if (window.key_i_pressed) {
         state.show_intel_overlay = !state.show_intel_overlay;
+        if (state.show_intel_overlay) state.show_help_overlay = false;
+    }
+    if (window.key_slash_pressed) {
+        state.show_help_overlay = !state.show_help_overlay;
+        if (state.show_help_overlay) state.show_intel_overlay = false;
+    }
+    if (window.key_l_pressed) {
+        state.formation = state.formation.next();
+        state.notifyEva(switch (state.formation) {
+            .Line => "FORMATION: BATTLE LINE",
+            .Wedge => "FORMATION: ARMORED WEDGE",
+            .Dispersed => "FORMATION: DISPERSED (ANTI-ARTILLERY)",
+        }, false);
     }
 
     // Attack-move mode (G), Stop (X), Hold Position (K), Scatter (T), and Cancel (Escape)
@@ -1823,7 +1880,9 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
         state.attack_move_mode = !state.attack_move_mode;
     }
     if (window.key_escape_pressed) {
-        if (state.show_intel_overlay) {
+        if (state.show_help_overlay) {
+            state.show_help_overlay = false;
+        } else if (state.show_intel_overlay) {
             state.show_intel_overlay = false;
         } else if (state.attack_move_mode) {
             state.attack_move_mode = false;
@@ -3484,8 +3543,10 @@ fn renderGame(renderer: *SpriteRenderer, state: *const MainState) void {
     // UI
     renderUI(renderer, &ctx, state);
 
-    // Tactical Intel scoreboard overlay (I key)
-    if (state.show_intel_overlay and !state.victory_checker.isGameOver()) {
+    // Tactical Intel scoreboard overlay (I key) & Quick Controls Help overlay (? / /)
+    if (state.show_help_overlay and !state.victory_checker.isGameOver()) {
+        renderHelpOverlay(renderer, &ctx, state);
+    } else if (state.show_intel_overlay and !state.victory_checker.isGameOver()) {
         renderIntelOverlay(renderer, &ctx, state);
     }
 
@@ -3515,6 +3576,21 @@ fn renderMainMenu(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const 
     var gy: f32 = 0;
     while (gy < vh) : (gy += 48) {
         sprite_renderer_draw_rect(renderer, ctx, 0, gy, vw, 1, 0.14, 0.17, 0.22, 0.35);
+    }
+
+    // Live animated tactical radar rings & rotating sweep behind Main Menu!
+    const sweep_a = @as(f32, @floatFromInt(state.frame_count)) * 0.014;
+    const rad_r = @min(vw, vh) * 0.42;
+    sprite_renderer_draw_selection_circle(renderer, ctx, cx, cy, rad_r, 0.25, 0.62, 0.85, 0.12);
+    sprite_renderer_draw_selection_circle(renderer, ctx, cx, cy, rad_r * 0.66, 0.25, 0.62, 0.85, 0.1);
+    sprite_renderer_draw_selection_circle(renderer, ctx, cx, cy, rad_r * 0.33, 0.25, 0.62, 0.85, 0.08);
+    sprite_renderer_draw_line(renderer, ctx, cx, cy, cx + @cos(sweep_a) * rad_r, cy + @sin(sweep_a) * rad_r, 2.5, 0.92, 0.72, 0.18, 0.22);
+    for (0..5) |bi| {
+        const ba = sweep_a * 0.4 + @as(f32, @floatFromInt(bi)) * 1.25;
+        const br = rad_r * (0.28 + @as(f32, @floatFromInt(bi)) * 0.14);
+        const bx_p = cx + @cos(ba) * br;
+        const by_p = cy + @sin(ba) * br;
+        sprite_renderer_draw_filled_circle(renderer, ctx, bx_p, by_p, 3.2, 0.96, 0.76, 0.2, 0.35);
     }
 
     // Top military gold accent bar
@@ -3673,6 +3749,55 @@ fn renderMainMenu(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const 
     // Controls quick hint footer
     drawTextCentered(renderer, ctx, cx, vh - 46, "WASD/ARROWS/TRACKPAD: PAN | L-CLICK/DRAG: SELECT | R-CLICK: MOVE/ATTACK | H: BASE | SPACE: ALERT", 1.25, 0.62, 0.68, 0.75, 0.9);
     drawTextCentered(renderer, ctx, cx, vh - 28, "G: ATK-MOVE | K: HOLD | X: STOP | Q/E/Z/C: BUILD | V/B: POWERS | R: REPAIR | DEL: SELL | P: PAUSE", 1.25, 0.52, 0.58, 0.65, 0.9);
+}
+
+fn renderHelpOverlay(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
+    const cx = state.viewport_w * 0.5;
+    const cy = state.viewport_h * 0.5;
+    const w: f32 = 620;
+    const h: f32 = 340;
+    const x = cx - w * 0.5;
+    const y = cy - h * 0.5;
+
+    sprite_renderer_draw_rect(renderer, ctx, x - 3, y - 3, w + 6, h + 6, 0.95, 0.76, 0.18, 0.92);
+    sprite_renderer_draw_rect(renderer, ctx, x, y, w, h, 0.07, 0.09, 0.13, 0.96);
+    drawTextCentered(renderer, ctx, cx, y + 16, "TACTICAL COMMAND REFERENCE", 2.0, 0.98, 0.82, 0.22, 1.0);
+
+    const left_col = [_][]const u8{
+        "CAMERA & NAVIGATION",
+        "WASD / ARROWS / EDGE   PAN MAP",
+        "H / SPACE              HQ / LAST ALERT",
+        "MINIMAP CLICK/R-CLICK  PAN / ORDER",
+        "",
+        "ARMY & TACTICS",
+        "G / SHIFT+R-CLICK      ATTACK-MOVE",
+        "T / K / X              SCATTER / HOLD / STOP",
+        "L                      CYCLE FORMATION",
+        "CTRL+1-9 / 1-9 (2X)    GROUPS / CENTER",
+    };
+    const right_col = [_][]const u8{
+        "BASE & PRODUCTION",
+        "F1 / F2 / F3 / F4      HQ/BKS/FAC/SUP",
+        "Q / E / Z / C          BUILD SLOTS 1-4",
+        "SHIFT + CLICK CARD     QUEUE 5X UNITS",
+        "R / DEL / R-CLK SITE   REPAIR/SELL/CANCEL",
+        "",
+        "POWERS & SYSTEM",
+        "V / B                  SPY SAT / STRIKE",
+        "I / ? / P / ESC        INTEL/HELP/PAUSE",
+        "+ / - / M / [ / ] / N  SPEED / AUDIO",
+    };
+    for (left_col, 0..) |line, li| {
+        const ly = y + 54 + @as(f32, @floatFromInt(li)) * 23.0;
+        const is_hdr = li == 0 or li == 5;
+        drawText(renderer, ctx, x + 22, ly, line, if (is_hdr) 1.25 else 1.1, if (is_hdr) 0.4 else 0.88, if (is_hdr) 0.9 else 0.9, if (is_hdr) 1.0 else 0.94, 1.0);
+    }
+    for (right_col, 0..) |line, ri| {
+        const ry = y + 54 + @as(f32, @floatFromInt(ri)) * 23.0;
+        const is_hdr = ri == 0 or ri == 6;
+        drawText(renderer, ctx, cx + 10, ry, line, if (is_hdr) 1.25 else 1.1, if (is_hdr) 0.4 else 0.88, if (is_hdr) 0.9 else 0.9, if (is_hdr) 1.0 else 0.94, 1.0);
+    }
+    drawTextCentered(renderer, ctx, cx, y + h - 24, "PRESS [?] OR [ESC] TO CLOSE", 1.2, 0.62, 0.68, 0.75, 0.95);
 }
 
 fn renderIntelOverlay(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
@@ -4998,6 +5123,15 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
         drawTextCentered(renderer, ctx, vw * 0.5, 56, state.eva_message, 1.8, 1.0, if (state.eva_is_alert) 0.88 else 0.98, if (state.eva_is_alert) 0.82 else 1.0, alpha);
     }
 
+    // Incoming Hard AI Artillery urgent Scatter hint below EVA bar!
+    if (state.ai_strike.is_active) {
+        const pulse: f32 = 0.65 + 0.35 * @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.3);
+        const sw = font.measureWidth("INCOMING ARTILLERY! PRESS [T] TO SCATTER!", 1.5) + 24.0;
+        const stx = (vw - sw) * 0.5;
+        sprite_renderer_draw_rect(renderer, ctx, stx, 82, sw, 24, 0.72 * pulse, 0.12, 0.1, 0.92);
+        drawTextCentered(renderer, ctx, vw * 0.5, 89, "INCOMING ARTILLERY! PRESS [T] TO SCATTER!", 1.5, 1.0, 0.92, 0.35, 1.0);
+    }
+
     // Compact fading Battle Event Log (top-left below resource bar, never obscures combat!)
     for (state.battle_log[0..state.battle_log_count], 0..) |entry, li| {
         const a: f32 = @min(1.0, entry.timer * 0.7);
@@ -5084,8 +5218,8 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
 
     if (state.selected_unit_count > 1) {
         var sqbuf: [48]u8 = undefined;
-        const sq_str = std.fmt.bufPrint(&sqbuf, "{d} UNITS SELECTED", .{state.selected_unit_count}) catch "SQUAD";
-        drawText(renderer, ctx, insp_x + 10, insp_y + 8, sq_str, 1.45, 0.3, 0.96, 0.45, 1.0);
+        const sq_str = std.fmt.bufPrint(&sqbuf, "{d} UNITS [{s}]", .{ state.selected_unit_count, state.formation.label() }) catch "SQUAD";
+        drawText(renderer, ctx, insp_x + 10, insp_y + 8, sq_str, 1.35, 0.3, 0.96, 0.45, 1.0);
 
         // Live squad composition breakdown & aggregate HP!
         var counts: [12]u16 = @splat(0);

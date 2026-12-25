@@ -327,19 +327,20 @@ pub const BuildingManager = struct {
     }
 
     /// Classic C&C Generals base support: War Factories auto-repair nearby friendly vehicles,
-    /// Barracks heal nearby friendly infantry & workers. Returns count of units healed.
+    /// Barracks heal nearby friendly infantry & workers, and Command Centers repair nearby workers.
     pub fn supportNearbyUnits(self: *const BuildingManager, unit_manager: *units.UnitManager, dt: f32) usize {
         var healed_count: usize = 0;
-        const radius: f32 = 130.0;
+        const radius: f32 = 135.0;
         for (self.buildings[0..self.count]) |b| {
             if (!b.is_alive) continue;
-            if (b.building_type != .WarFactory and b.building_type != .Barracks) continue;
+            if (b.building_type != .WarFactory and b.building_type != .Barracks and b.building_type != .CommandCenter) continue;
             const cx = b.centerX();
             const cy = b.centerY();
 
             for (unit_manager.getUnits()) |*u| {
                 if (!u.is_alive or u.faction != b.faction or u.health >= u.max_health) continue;
                 const is_inf = u.unit_type == .Infantry or u.unit_type == .Worker;
+                if (b.building_type == .CommandCenter and u.unit_type != .Worker) continue;
                 if (b.building_type == .Barracks and !is_inf) continue;
                 if (b.building_type == .WarFactory and is_inf) continue;
 

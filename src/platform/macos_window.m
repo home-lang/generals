@@ -57,6 +57,8 @@ typedef struct {
     bool key_k_pressed;
     bool key_i_pressed;
     bool key_t_pressed;
+    bool key_l_pressed;
+    bool key_slash_pressed;
     bool key_f1_pressed;
     bool key_f2_pressed;
     bool key_f3_pressed;
@@ -708,6 +710,8 @@ bool macos_window_poll_events(MacOSWindow *window) {
         window->key_k_pressed = false;
         window->key_i_pressed = false;
         window->key_t_pressed = false;
+        window->key_l_pressed = false;
+        window->key_slash_pressed = false;
         window->key_f1_pressed = false;
         window->key_f2_pressed = false;
         window->key_f3_pressed = false;
@@ -797,6 +801,8 @@ bool macos_window_poll_events(MacOSWindow *window) {
                     if (keyCode == 40) window->key_k_pressed = true;       // K (Hold Position)
                     if (keyCode == 34) window->key_i_pressed = true;       // I (Tactical Intel)
                     if (keyCode == 17) window->key_t_pressed = true;       // T (Scatter!)
+                    if (keyCode == 37) window->key_l_pressed = true;       // L (Cycle Formation)
+                    if (keyCode == 44) window->key_slash_pressed = true;   // / or ? (In-Game Controls Help)
                     if (keyCode == 122) window->key_f1_pressed = true;     // F1 (Command Center)
                     if (keyCode == 120) window->key_f2_pressed = true;     // F2 (Barracks)
                     if (keyCode == 99)  window->key_f3_pressed = true;     // F3 (War Factory)
