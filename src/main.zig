@@ -274,6 +274,39 @@ const OrderMarker = struct {
     is_active: bool,
 };
 
+const Particle = struct {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    size: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+    lifetime: f32,
+    max_lifetime: f32,
+    is_active: bool,
+};
+
+const FloatingText = struct {
+    x: f32,
+    y: f32,
+    text: []const u8,
+    r: f32,
+    g: f32,
+    b: f32,
+    lifetime: f32,
+    max_lifetime: f32,
+    is_active: bool,
+};
+
+const MinimapPing = struct {
+    x: f32,
+    y: f32,
+    timer: f32,
+    is_active: bool,
+};
+
 // =============================================================================
 // Main Game State (combines modules with rendering state)
 // =============================================================================
@@ -313,6 +346,12 @@ const MainState = struct {
     muzzle_flash_count: usize,
     order_markers: [16]OrderMarker,
     order_marker_count: usize,
+    particles: [320]Particle,
+    particle_count: usize,
+    floating_texts: [24]FloatingText,
+    floating_text_count: usize,
+    minimap_ping: MinimapPing,
+    rng_seed: u32,
 
     // Combat system (projectiles, building combat, turrets, counters)
     combat_system: game.CombatSystem,
@@ -393,6 +432,12 @@ const MainState = struct {
             .muzzle_flash_count = 0,
             .order_markers = undefined,
             .order_marker_count = 0,
+            .particles = undefined,
+            .particle_count = 0,
+            .floating_texts = undefined,
+            .floating_text_count = 0,
+            .minimap_ping = .{ .x = 0, .y = 0, .timer = 0, .is_active = false },
+            .rng_seed = 0x1337C0DE,
             .combat_system = game.CombatSystem.init(),
             .attack_move_mode = false,
             .in_main_menu = true,
@@ -452,6 +497,9 @@ const MainState = struct {
         self.explosion_count = 0;
         self.muzzle_flash_count = 0;
         self.order_marker_count = 0;
+        self.particle_count = 0;
+        self.floating_text_count = 0;
+        self.minimap_ping = .{ .x = 0, .y = 0, .timer = 0, .is_active = false };
         self.combat_system = game.CombatSystem.init();
         self.attack_move_mode = false;
 
@@ -593,6 +641,70 @@ const MainState = struct {
             };
             self.muzzle_flash_count += 1;
         }
+    }
+
+    pub fn nextRandFloat(self: *MainState) f32 {
+        self.rng_seed = self.rng_seed *% 1664525 +% 1013904223;
+        return @as(f32, @floatFromInt((self.rng_seed >> 8) & 0xFFFF)) / 65535.0;
+    }
+
+    pub fn spawnParticle(self: *MainState, x: f32, y: f32, vx: f32, vy: f32, size: f32, r: f32, g: f32, b: f32, lifetime: f32) void {
+        if (self.particle_count < self.particles.len) {
+            self.particles[self.particle_count] = .{
+                .x = x,
+                .y = y,
+                .vx = vx,
+                .vy = vy,
+                .size = size,
+                .r = r,
+                .g = g,
+                .b = b,
+                .lifetime = lifetime,
+                .max_lifetime = lifetime,
+                .is_active = true,
+            };
+            self.particle_count += 1;
+        }
+    }
+
+    pub fn spawnExplosionBurst(self: *MainState, x: f32, y: f32, count: usize) void {
+        for (0..count) |_| {
+            const ang = self.nextRandFloat() * std.math.pi * 2.0;
+            const spd = 25.0 + self.nextRandFloat() * 110.0;
+            const hot = self.nextRandFloat() > 0.35;
+            self.spawnParticle(
+                x,
+                y,
+                @cos(ang) * spd,
+                @sin(ang) * spd,
+                if (hot) 3.5 else 6.0,
+                if (hot) 1.0 else 0.25,
+                if (hot) 0.55 + self.nextRandFloat() * 0.4 else 0.23,
+                if (hot) 0.1 else 0.22,
+                0.35 + self.nextRandFloat() * 0.45,
+            );
+        }
+    }
+
+    pub fn addFloatingText(self: *MainState, x: f32, y: f32, text: []const u8, r: f32, g: f32, b: f32) void {
+        if (self.floating_text_count < self.floating_texts.len) {
+            self.floating_texts[self.floating_text_count] = .{
+                .x = x,
+                .y = y,
+                .text = text,
+                .r = r,
+                .g = g,
+                .b = b,
+                .lifetime = 1.4,
+                .max_lifetime = 1.4,
+                .is_active = true,
+            };
+            self.floating_text_count += 1;
+        }
+    }
+
+    pub fn triggerMinimapPing(self: *MainState, x: f32, y: f32) void {
+        self.minimap_ping = .{ .x = x, .y = y, .timer = 4.5, .is_active = true };
     }
 
     pub fn addOrderMarker(self: *MainState, x: f32, y: f32, is_attack: bool) void {
@@ -1490,6 +1602,18 @@ fn updateGame(state: *MainState, dt: f32) void {
             state.notifyEva(msg, false);
             playAudioCue(.UnitPromoted, state.game_state.player_faction);
             state.addOrderMarker(pickup.x, pickup.y, false);
+            const popup: []const u8 = switch (pickup.kind) {
+                .Cash => "+$500",
+                .Repair => "REPAIRED!",
+                .Salvage => "PROMOTED!",
+            };
+            const col: [3]f32 = switch (pickup.kind) {
+                .Cash => .{ 1.0, 0.86, 0.2 },
+                .Repair => .{ 0.25, 0.96, 0.42 },
+                .Salvage => .{ 0.96, 0.5, 1.0 },
+            };
+            state.addFloatingText(pickup.x, pickup.y - 12, popup, col[0], col[1], col[2]);
+            state.spawnExplosionBurst(pickup.x, pickup.y, 10);
         }
     }
 
@@ -1512,6 +1636,11 @@ fn updateGame(state: *MainState, dt: f32) void {
     updateExplosions(state, dt);
     updateMuzzleFlashes(state, dt);
     updateOrderMarkers(state, dt);
+    updateParticlesAndPopups(state, dt);
+    if (state.minimap_ping.is_active) {
+        state.minimap_ping.timer -= dt;
+        if (state.minimap_ping.timer <= 0) state.minimap_ping.is_active = false;
+    }
     if (state.eva_timer > 0) {
         state.eva_timer = @max(0.0, state.eva_timer - dt);
     }
@@ -1673,6 +1802,7 @@ fn updateWorkers(state: *MainState, dt: f32) void {
                             if (dist < dropoff_distance) {
                                 if (unit.faction == state.game_state.player_faction) {
                                     state.game_state.player_money += worker.carried_resources;
+                                    state.addFloatingText(unit.x, unit.y - 16, "+$300", 1.0, 0.88, 0.22);
                                 } else {
                                     for (0..2) |ai_i| {
                                         if (state.ai_enemies[ai_i].faction == unit.faction) {
@@ -1794,12 +1924,19 @@ fn processCombat(state: *MainState, dt: f32) void {
                 state.addMuzzleFlash(ev.x, ev.y);
                 if (visible) playAudioCue(.WeaponFire, state.game_state.player_faction);
             },
-            .UnitHit => state.addExplosion(ev.x, ev.y, 10.0),
+            .UnitHit => {
+                state.addExplosion(ev.x, ev.y, 10.0);
+                if (visible) state.spawnExplosionBurst(ev.x, ev.y, 4);
+            },
             .UnitDestroyed => {
                 state.addExplosion(ev.x, ev.y, ev.radius);
-                if (visible) playAudioCue(.Explosion, state.game_state.player_faction);
+                if (visible) {
+                    state.spawnExplosionBurst(ev.x, ev.y, 14);
+                    playAudioCue(.Explosion, state.game_state.player_faction);
+                }
                 if (ev.faction == state.game_state.player_faction) {
                     playAudioCue(.UnitLost, state.game_state.player_faction);
+                    state.triggerMinimapPing(ev.x, ev.y);
                 } else {
                     state.enemies_destroyed += 1;
                     state.powers.onEnemyKilled(2.5);
@@ -1810,9 +1947,13 @@ fn processCombat(state: *MainState, dt: f32) void {
             },
             .BuildingDestroyed => {
                 state.addExplosion(ev.x, ev.y, ev.radius);
-                if (visible) playAudioCue(.BuildingDestroyed, state.game_state.player_faction);
+                if (visible) {
+                    state.spawnExplosionBurst(ev.x, ev.y, 26);
+                    playAudioCue(.BuildingDestroyed, state.game_state.player_faction);
+                }
                 if (ev.faction == state.game_state.player_faction) {
                     state.notifyEva("BUILDING LOST!", true);
+                    state.triggerMinimapPing(ev.x, ev.y);
                     playAudioCue(.BuildingLost, state.game_state.player_faction);
                 } else {
                     state.buildings_destroyed += 1;
@@ -1831,11 +1972,13 @@ fn processCombat(state: *MainState, dt: f32) void {
                 state.addExplosion(ev.x, ev.y, 20.0);
                 if (ev.faction == state.game_state.player_faction) {
                     state.notifyEva("UNIT PROMOTED!", false);
+                    state.addFloatingText(ev.x, ev.y - 18, "PROMOTED!", 1.0, 0.85, 0.2);
                     playAudioCue(.UnitPromoted, state.game_state.player_faction);
                 }
             },
             .BaseUnderAttack => {
                 state.notifyEva("BASE UNDER ATTACK!", true);
+                state.triggerMinimapPing(ev.x, ev.y);
                 playAudioCue(.BaseUnderAttack, state.game_state.player_faction);
             },
         }
@@ -1867,6 +2010,78 @@ fn updateOrderMarkers(state: *MainState, dt: f32) void {
             }
         }
         idx += 1;
+    }
+}
+
+fn updateParticlesAndPopups(state: *MainState, dt: f32) void {
+    // Emit desert dust puffs behind moving vehicles & smoke from burning structures
+    if (state.frame_count % 6 == 0) {
+        for (state.game_state.unit_manager.getUnits()) |u| {
+            if (!u.is_alive or u.is_aircraft or u.unit_type == .Infantry) continue;
+            if (!u.isIdle()) {
+                state.spawnParticle(
+                    u.x - @cos(u.angle) * (u.size * 0.45),
+                    u.y - @sin(u.angle) * (u.size * 0.45),
+                    (state.nextRandFloat() - 0.5) * 14.0,
+                    (state.nextRandFloat() - 0.5) * 14.0,
+                    4.0,
+                    0.68,
+                    0.58,
+                    0.4,
+                    0.45,
+                );
+            }
+            if (u.health < u.max_health * 0.4) {
+                state.spawnParticle(u.x, u.y - 4, (state.nextRandFloat() - 0.5) * 10.0, -18.0, 5.0, 0.22, 0.2, 0.2, 0.7);
+            }
+        }
+        for (state.game_state.building_manager.getBuildings()) |b| {
+            if (!b.is_alive or b.health >= b.max_health * 0.45) continue;
+            state.spawnParticle(
+                b.centerX() + (state.nextRandFloat() - 0.5) * 20.0,
+                b.centerY() - 8,
+                (state.nextRandFloat() - 0.5) * 12.0,
+                -22.0,
+                7.5,
+                0.2,
+                0.19,
+                0.19,
+                0.95,
+            );
+        }
+    }
+
+    var p_idx: usize = 0;
+    while (p_idx < state.particle_count) {
+        var p = &state.particles[p_idx];
+        p.lifetime -= dt;
+        if (p.lifetime <= 0) {
+            if (p_idx < state.particle_count - 1) {
+                state.particles[p_idx] = state.particles[state.particle_count - 1];
+            }
+            state.particle_count -= 1;
+            continue;
+        }
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vx *= 0.94;
+        p.vy *= 0.94;
+        p_idx += 1;
+    }
+
+    var f_idx: usize = 0;
+    while (f_idx < state.floating_text_count) {
+        var ft = &state.floating_texts[f_idx];
+        ft.lifetime -= dt;
+        if (ft.lifetime <= 0) {
+            if (f_idx < state.floating_text_count - 1) {
+                state.floating_texts[f_idx] = state.floating_texts[state.floating_text_count - 1];
+            }
+            state.floating_text_count -= 1;
+            continue;
+        }
+        ft.y -= 26.0 * dt;
+        f_idx += 1;
     }
 }
 
@@ -2346,6 +2561,11 @@ fn renderPlacementGhost(renderer: *SpriteRenderer, ctx: *RenderContext, state: *
         sprite_renderer_draw_rect(renderer, ctx, sx - w / 2, sy + h / 2 - 2, w, 2, r, g, b, 0.9);
         sprite_renderer_draw_rect(renderer, ctx, sx - w / 2, sy - h / 2, 2, h, r, g, b, 0.9);
         sprite_renderer_draw_rect(renderer, ctx, sx + w / 2 - 2, sy - h / 2, 2, h, r, g, b, 0.9);
+
+        // Tactical range preview ring when placing a Defense Turret!
+        if (placement.building_type == .DefenseTurret) {
+            sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, 250.0, r, g, 0.35, 0.55);
+        }
     }
 }
 
@@ -2451,13 +2671,16 @@ fn renderBuildings(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const
             sprite_renderer_draw_rect(renderer, ctx, sx + 1, sy - 9, (building.width - 2) * health_pct, 4, hb_r, hb_g, 0.0, 1.0);
         }
 
-        // Selection highlight & Rally point line
+        // Selection highlight, turret range ring & Rally point line
         if (state.game_state.selected_building_index) |sel_idx| {
             if (sel_idx == i) {
                 sprite_renderer_draw_rect(renderer, ctx, sx - 2, sy - 2, building.width + 4, 2, 0.1, 1.0, 0.2, 1.0);
                 sprite_renderer_draw_rect(renderer, ctx, sx - 2, sy + building.height, building.width + 4, 2, 0.1, 1.0, 0.2, 1.0);
                 sprite_renderer_draw_rect(renderer, ctx, sx - 2, sy, 2, building.height, 0.1, 1.0, 0.2, 1.0);
                 sprite_renderer_draw_rect(renderer, ctx, sx + building.width, sy, 2, building.height, 0.1, 1.0, 0.2, 1.0);
+                if (building.building_type == .DefenseTurret) {
+                    sprite_renderer_draw_selection_circle(renderer, ctx, cx, cy, 250.0, 0.25, 0.85, 1.0, 0.32);
+                }
                 if (building.has_rally) {
                     const rx = state.worldToScreenX(building.rally_x);
                     const ry = state.worldToScreenY(building.rally_y);
@@ -2486,9 +2709,12 @@ fn renderUnits(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const Mai
         const half_size = unit.size / 2;
         const colors = getFactionColors(unit.faction);
 
-        // Selection circle
+        // Selection circle (+ subtle weapon range preview when single unit selected)
         if (unit.selected) {
             sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, unit.size * 0.72, 0.1, 1.0, 0.2, 0.95);
+            if (state.selected_unit_count == 1 and unit.attack_range > 0) {
+                sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, unit.attack_range, 0.2, 0.9, 0.4, 0.22);
+            }
         }
 
         // Shadow
@@ -2632,6 +2858,26 @@ fn renderEffects(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
             sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, 7, 1.0, 0.9, 0.3, alpha);
             sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, 3.5, 1.0, 1.0, 0.95, alpha);
         }
+    }
+
+    // Particles (dust, sparks, smoke plumes)
+    for (state.particles[0..state.particle_count]) |p| {
+        if (!p.is_active) continue;
+        const sx = state.worldToScreenX(p.x);
+        const sy = state.worldToScreenY(p.y);
+        if (sx < -20 or sx > state.viewport_w + 20 or sy < -20 or sy > state.viewport_h + 20) continue;
+        const alpha = (p.lifetime / p.max_lifetime) * 0.8;
+        sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, p.size * 0.5, p.r, p.g, p.b, alpha);
+    }
+
+    // Floating popups (+$300, PROMOTED!, REPAIRED!)
+    for (state.floating_texts[0..state.floating_text_count]) |ft| {
+        if (!ft.is_active) continue;
+        const sx = state.worldToScreenX(ft.x);
+        const sy = state.worldToScreenY(ft.y);
+        const alpha = @min(1.0, (ft.lifetime / ft.max_lifetime) * 1.6);
+        drawTextCentered(renderer, ctx, sx + 1, sy + 1, ft.text, 1.45, 0.0, 0.0, 0.0, alpha * 0.8);
+        drawTextCentered(renderer, ctx, sx, sy, ft.text, 1.45, ft.r, ft.g, ft.b, alpha);
     }
 
     // Active Spy Satellite radar sweep ring
@@ -2956,12 +3202,27 @@ fn renderMinimap(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
         }
     }
 
-    // Supply piles (gold squares)
+    // Supply piles & collectible crates on minimap
     for (state.supply_manager.piles[0..state.supply_manager.count]) |pile| {
         if (pile.is_depleted) continue;
         const px = mx + 5 + pile.x * scale_x;
         const py = my + 5 + pile.y * scale_y;
         sprite_renderer_draw_rect(renderer, ctx, px - 2, py - 2, 4, 4, 0.95, 0.85, 0.2, 1.0);
+    }
+    for (state.crate_manager.crates[0..state.crate_manager.count]) |c| {
+        if (!c.is_active) continue;
+        if (state.fog_enabled and !state.fog_of_war.isExplored(c.x, c.y)) continue;
+        const cx_m = mx + 5 + c.x * scale_x;
+        const cy_m = my + 5 + c.y * scale_y;
+        sprite_renderer_draw_rect(renderer, ctx, cx_m - 2, cy_m - 2, 4, 4, 0.95, 0.45, 1.0, 1.0);
+    }
+
+    // Minimap Attack Ping (pulsing red radar alert!)
+    if (state.minimap_ping.is_active) {
+        const px = mx + 5 + state.minimap_ping.x * scale_x;
+        const py = my + 5 + state.minimap_ping.y * scale_y;
+        const r = 4.0 + @mod(state.minimap_ping.timer * 3.0, 1.0) * 14.0;
+        sprite_renderer_draw_selection_circle(renderer, ctx, px, py, r, 1.0, 0.2, 0.15, 0.95);
     }
 
     // Buildings
