@@ -16,10 +16,53 @@ const MacOSWindow = extern struct {
     key_a: bool,
     key_s: bool,
     key_d: bool,
+    key_1: bool,
+    key_2: bool,
+    key_3: bool,
+    key_4: bool,
+    key_5: bool,
+    key_6: bool,
+    key_7: bool,
+    key_8: bool,
+    key_9: bool,
+    key_0: bool,
+    key_ctrl: bool,
+    key_shift: bool,
+    key_alt: bool,
+    number_key_pressed: i8,
+    key_space_pressed: bool,
+    key_escape_pressed: bool,
+    key_tab_pressed: bool,
+    key_delete_pressed: bool,
+    key_p_pressed: bool,
+    key_f_pressed: bool,
+    key_m_pressed: bool,
+    key_h_pressed: bool,
+    key_g_pressed: bool,
+    key_x_pressed: bool,
+    key_r_pressed: bool,
+    key_q_pressed: bool,
+    key_e_pressed: bool,
+    key_z_pressed: bool,
+    key_c_pressed: bool,
+    key_v_pressed: bool,
+    key_b_pressed: bool,
+    key_n_pressed: bool,
+    key_k_pressed: bool,
+    key_i_pressed: bool,
+    key_plus_pressed: bool,
+    key_minus_pressed: bool,
+    key_enter_pressed: bool,
     mouse_left_down: bool,
     mouse_right_down: bool,
+    mouse_middle_down: bool,
     mouse_left_clicked: bool,
     mouse_right_clicked: bool,
+    mouse_left_double_clicked: bool,
+    scroll_delta_x: f32,
+    scroll_delta_y: f32,
+    width: f32,
+    height: f32,
 };
 
 const SpriteRenderer = extern struct {
@@ -100,6 +143,12 @@ const Unit = struct {
     color_b: f32,
 };
 
+fn getMonotonicNs() u64 {
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(std.c.CLOCK.UPTIME_RAW, &ts);
+    return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
+}
+
 pub fn main() !void {
     const print = std.debug.print;
 
@@ -153,17 +202,14 @@ pub fn main() !void {
     print("Click to select units, right-click to move\n\n", .{});
 
     var frame_count: u32 = 0;
-    var last_instant = std.time.Instant.now() catch {
-        print("ERROR: Timer not supported\n", .{});
-        return;
-    };
+    var last_ns: u64 = getMonotonicNs();
 
     while (macos_window_poll_events(&window)) {
         // Delta time
-        const current_instant = std.time.Instant.now() catch last_instant;
-        const dt_ns = current_instant.since(last_instant);
-        const dt: f32 = @as(f32, @floatFromInt(dt_ns)) / 1_000_000_000.0;
-        last_instant = current_instant;
+        const current_ns = getMonotonicNs();
+        const dt_ns = current_ns -| last_ns;
+        const dt: f32 = @min(@as(f32, @floatFromInt(dt_ns)) / 1_000_000_000.0, 0.05);
+        last_ns = current_ns;
 
         // Get mouse position
         var mouse_x: f32 = 0;
@@ -241,7 +287,8 @@ pub fn main() !void {
         }
 
         // Frame rate limiting
-        std.posix.nanosleep(0, 16_666_667);
+        const req = std.c.timespec{ .sec = 0, .nsec = 16_666_667 };
+        _ = std.c.nanosleep(&req, null);
     }
 
     // Cleanup

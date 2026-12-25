@@ -171,4 +171,13 @@ pub fn build(b: *std.Build) void {
     const test_w3d_step = b.step("test-w3d", "Test W3D model loading");
     const run_test_w3d = b.addRunArtifact(test_w3d);
     test_w3d_step.dependOn(&run_test_w3d.step);
+
+    // Compile-check all executables (main game + all standalone test tools)
+    const check_step = b.step("check", "Compile-check all targets");
+    check_step.dependOn(&generals.step);
+    check_step.dependOn(&test_ini.step);
+    check_step.dependOn(&test_texture.step);
+    check_step.dependOn(&test_w3d.step);
+    check_step.dependOn(&test_window.step);
+    check_step.dependOn(&test_sprite.step);
 }
