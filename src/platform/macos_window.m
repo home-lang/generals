@@ -276,6 +276,7 @@ typedef struct {
         @"  V - Spy Satellite Recon | B - Faction Superweapon Strike\n"
         @"\n"
         @"Buildings & Game:\n"
+        @"  F1/F2/F3/F4 - Select HQ / Barracks / War Factory / Supply Center (2x centers)\n"
         @"  Q/E/Z/C - Quick-build/train slots 1-4 | R-Click Site - Cancel (75% refund)\n"
         @"  R - Repair selected building | Delete - Sell building\n"
         @"  I - Intel | N - Next Track | P/Esc - Pause | +/- Speed | F - Fog | M/[/] - Audio"];
