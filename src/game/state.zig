@@ -51,51 +51,74 @@ pub const GameState = struct {
     }
 
     pub fn startSkirmish(self: *GameState) void {
+        self.startSkirmishWithFaction(self.player_faction);
+    }
+
+    pub fn startSkirmishWithFaction(self: *GameState, faction: types.Faction) void {
         self.game_mode = .Skirmish;
+        self.player_faction = faction;
         self.camera_x = 0;
         self.camera_y = 0;
         self.player_money = 5000;
-        self.player_power = 100;
+        self.player_power = 0;
 
         // Reset managers
         self.unit_manager = units.UnitManager.init();
         self.building_manager = buildings.BuildingManager.init();
         self.production_queue = buildings.ProductionQueue.init();
+        self.selected_unit_index = null;
+        self.selected_building_index = null;
 
-        // Setup initial units and buildings
-        self.setupPlayerBase();
-        self.setupEnemyBase();
+        // Setup player base in top-left and the two enemy factions in bottom-right and top-right
+        self.setupFactionBase(faction, 120, 140, true);
+        const enemies = getEnemyFactions(faction);
+        self.setupFactionBase(enemies[0], 1580, 1020, false);
+        self.setupFactionBase(enemies[1], 1580, 140, false);
+
+        self.player_power = self.building_manager.calculatePower(faction).net;
     }
 
-    fn setupPlayerBase(self: *GameState) void {
-        // Player buildings (USA - top-left quadrant)
-        _ = self.building_manager.addBuilding(buildings.Building.create(120, 140, .CommandCenter, .USA));
-        _ = self.building_manager.addBuilding(buildings.Building.create(260, 140, .Barracks, .USA));
-        _ = self.building_manager.addBuilding(buildings.Building.create(120, 280, .WarFactory, .USA));
-        _ = self.building_manager.addBuilding(buildings.Building.create(260, 280, .SupplyCenter, .USA));
-        _ = self.building_manager.addBuilding(buildings.Building.create(380, 140, .PowerPlant, .USA));
-
-        // Player starting units
-        _ = self.unit_manager.addUnit(units.Unit.create(390, 280, .USA, .Infantry));
-        _ = self.unit_manager.addUnit(units.Unit.create(420, 280, .USA, .Infantry));
-        _ = self.unit_manager.addUnit(units.Unit.create(450, 280, .USA, .Infantry));
-        _ = self.unit_manager.addUnit(units.Unit.create(400, 340, .USA, .Crusader));
-        _ = self.unit_manager.addUnit(units.Unit.create(460, 340, .USA, .Humvee));
+    pub fn getEnemyFactions(player: types.Faction) [2]types.Faction {
+        return switch (player) {
+            .USA => .{ .China, .GLA },
+            .China => .{ .USA, .GLA },
+            .GLA => .{ .USA, .China },
+        };
     }
 
-    fn setupEnemyBase(self: *GameState) void {
-        // Enemy buildings (China - bottom-right quadrant)
-        _ = self.building_manager.addBuilding(buildings.Building.create(1580, 1020, .CommandCenter, .China));
-        _ = self.building_manager.addBuilding(buildings.Building.create(1450, 1020, .Barracks, .China));
-        _ = self.building_manager.addBuilding(buildings.Building.create(1580, 900, .WarFactory, .China));
-        _ = self.building_manager.addBuilding(buildings.Building.create(1450, 900, .SupplyCenter, .China));
-        _ = self.building_manager.addBuilding(buildings.Building.create(1710, 1020, .PowerPlant, .China));
+    fn setupFactionBase(self: *GameState, faction: types.Faction, base_x: f32, base_y: f32, is_top_left: bool) void {
+        const dir_x: f32 = if (is_top_left) 1.0 else -1.0;
+        const dir_y: f32 = if (base_y < 600.0) 1.0 else -1.0;
 
-        // Enemy starting units (China)
-        _ = self.unit_manager.addUnit(units.Unit.create(1380, 960, .China, .Infantry));
-        _ = self.unit_manager.addUnit(units.Unit.create(1380, 995, .China, .Infantry));
-        _ = self.unit_manager.addUnit(units.Unit.create(1380, 1030, .China, .Battlemaster));
-        _ = self.unit_manager.addUnit(units.Unit.create(1420, 1080, .China, .Battlemaster));
+        _ = self.building_manager.addBuilding(buildings.Building.create(base_x, base_y, .CommandCenter, faction));
+        _ = self.building_manager.addBuilding(buildings.Building.create(base_x + dir_x * 130.0, base_y, .Barracks, faction));
+        _ = self.building_manager.addBuilding(buildings.Building.create(base_x, base_y + dir_y * 125.0, .WarFactory, faction));
+        _ = self.building_manager.addBuilding(buildings.Building.create(base_x + dir_x * 130.0, base_y + dir_y * 125.0, .SupplyCenter, faction));
+        if (faction != .GLA) {
+            _ = self.building_manager.addBuilding(buildings.Building.create(base_x + dir_x * 245.0, base_y, .PowerPlant, faction));
+        }
+
+        // Starting army themed per faction
+        const sx = base_x + dir_x * 230.0;
+        const sy = base_y + dir_y * 140.0;
+        _ = self.unit_manager.addUnit(units.Unit.create(sx, sy, faction, .Infantry));
+        _ = self.unit_manager.addUnit(units.Unit.create(sx + 30.0, sy, faction, .Infantry));
+        _ = self.unit_manager.addUnit(units.Unit.create(sx + 60.0, sy, faction, .Infantry));
+
+        switch (faction) {
+            .USA => {
+                _ = self.unit_manager.addUnit(units.Unit.create(sx + 10.0, sy + 50.0, faction, .Crusader));
+                _ = self.unit_manager.addUnit(units.Unit.create(sx + 65.0, sy + 50.0, faction, .Humvee));
+            },
+            .China => {
+                _ = self.unit_manager.addUnit(units.Unit.create(sx + 10.0, sy + 50.0, faction, .Battlemaster));
+                _ = self.unit_manager.addUnit(units.Unit.create(sx + 65.0, sy + 50.0, faction, .Battlemaster));
+            },
+            .GLA => {
+                _ = self.unit_manager.addUnit(units.Unit.create(sx + 10.0, sy + 50.0, faction, .Scorpion));
+                _ = self.unit_manager.addUnit(units.Unit.create(sx + 65.0, sy + 50.0, faction, .Technical));
+            },
+        }
     }
 
     pub fn selectUnit(self: *GameState, idx: usize) void {

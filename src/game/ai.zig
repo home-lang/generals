@@ -1,4 +1,4 @@
-// Simple AI Opponent system
+// Skirmish AI Opponent system
 const std = @import("std");
 const types = @import("types.zig");
 const units = @import("units.zig");
@@ -13,24 +13,66 @@ pub const AIState = enum {
 
 pub const AIController = struct {
     faction: types.Faction,
+    difficulty: types.Difficulty,
     state: AIState,
     think_timer: f32,
     think_interval: f32,
     attack_timer: f32,
     attack_interval: f32,
+    income_timer: f32,
+    max_army: usize,
+    build_step: u32,
     last_attack_target_x: f32,
     last_attack_target_y: f32,
 
     pub fn init(faction: types.Faction) AIController {
-        return AIController{
-            .faction = faction,
-            .state = .Idle,
-            .think_timer = 0,
-            .think_interval = 2.0, // Think every 2 seconds
-            .attack_timer = 0,
-            .attack_interval = 60.0, // Attack wave every 60 seconds (gives player time to build up)
-            .last_attack_target_x = 0,
-            .last_attack_target_y = 0,
+        return initWithDifficulty(faction, .Normal);
+    }
+
+    pub fn initWithDifficulty(faction: types.Faction, difficulty: types.Difficulty) AIController {
+        return switch (difficulty) {
+            .Easy => .{
+                .faction = faction,
+                .difficulty = difficulty,
+                .state = .Idle,
+                .think_timer = 0,
+                .think_interval = 3.0,
+                .attack_timer = 0,
+                .attack_interval = 75.0,
+                .income_timer = 0,
+                .max_army = 6,
+                .build_step = 0,
+                .last_attack_target_x = 0,
+                .last_attack_target_y = 0,
+            },
+            .Normal => .{
+                .faction = faction,
+                .difficulty = difficulty,
+                .state = .Idle,
+                .think_timer = 0,
+                .think_interval = 2.0,
+                .attack_timer = 0,
+                .attack_interval = 50.0,
+                .income_timer = 0,
+                .max_army = 10,
+                .build_step = 0,
+                .last_attack_target_x = 0,
+                .last_attack_target_y = 0,
+            },
+            .Hard => .{
+                .faction = faction,
+                .difficulty = difficulty,
+                .state = .Idle,
+                .think_timer = 0,
+                .think_interval = 1.2,
+                .attack_timer = 0,
+                .attack_interval = 35.0,
+                .income_timer = 0,
+                .max_army = 15,
+                .build_step = 0,
+                .last_attack_target_x = 0,
+                .last_attack_target_y = 0,
+            },
         };
     }
 
@@ -44,21 +86,44 @@ pub const AIController = struct {
     ) void {
         self.think_timer += dt;
         self.attack_timer += dt;
+        self.income_timer += dt;
 
-        // Periodic thinking
+        // Passive supply trickle scaled by difficulty
+        if (self.income_timer >= 2.0) {
+            self.income_timer -= 2.0;
+            const bonus: i32 = switch (self.difficulty) {
+                .Easy => 70,
+                .Normal => 120,
+                .Hard => 190,
+            };
+            ai_money.* += bonus;
+        }
+
         if (self.think_timer >= self.think_interval) {
             self.think_timer = 0;
             self.think(unit_manager, building_manager, production_queue, ai_money);
         }
 
-        // Periodic attack waves
         if (self.attack_timer >= self.attack_interval) {
             self.attack_timer = 0;
             self.launchAttack(unit_manager, building_manager);
         }
 
-        // Update AI unit behavior
-        self.updateUnits(unit_manager, building_manager);
+        self.defendBase(unit_manager, building_manager);
+    }
+
+    fn getBaseCenter(self: *const AIController, building_manager: *const buildings.BuildingManager) struct { x: f32, y: f32 } {
+        for (building_manager.buildings[0..building_manager.count]) |b| {
+            if (b.is_alive and b.faction == self.faction and b.building_type == .CommandCenter) {
+                return .{ .x = b.centerX(), .y = b.centerY() };
+            }
+        }
+        for (building_manager.buildings[0..building_manager.count]) |b| {
+            if (b.is_alive and b.faction == self.faction) {
+                return .{ .x = b.centerX(), .y = b.centerY() };
+            }
+        }
+        return .{ .x = types.WORLD_WIDTH * 0.5, .y = types.WORLD_HEIGHT * 0.5 };
     }
 
     fn think(
@@ -68,52 +133,98 @@ pub const AIController = struct {
         production_queue: *buildings.ProductionQueue,
         ai_money: *i32,
     ) void {
-        // Count AI units
-        var ai_unit_count: usize = 0;
+        if (production_queue.count >= 2 or !unit_manager.hasCapacity()) return;
+
+        var combat_count: usize = 0;
+        var worker_count: usize = 0;
         for (unit_manager.units[0..unit_manager.count]) |unit| {
             if (unit.faction == self.faction and unit.is_alive) {
-                ai_unit_count += 1;
+                if (unit.unit_type == .Worker) {
+                    worker_count += 1;
+                } else {
+                    combat_count += 1;
+                }
             }
         }
 
-        // Find AI barracks or war factory
+        var cc_idx: ?usize = null;
         var barracks_idx: ?usize = null;
         var factory_idx: ?usize = null;
-        for (building_manager.buildings[0..building_manager.count], 0..) |building, i| {
-            if (building.faction == self.faction) {
-                if (building.building_type == .Barracks) {
-                    barracks_idx = i;
-                } else if (building.building_type == .WarFactory) {
-                    factory_idx = i;
+        for (building_manager.buildings[0..building_manager.count], 0..) |b, i| {
+            if (!b.is_alive or b.faction != self.faction) continue;
+            switch (b.building_type) {
+                .CommandCenter => cc_idx = i,
+                .Barracks => barracks_idx = i,
+                .WarFactory => factory_idx = i,
+                else => {},
+            }
+        }
+
+        // Maintain at least 1 active worker for real harvesting
+        if (worker_count == 0) {
+            const producer = cc_idx orelse barracks_idx;
+            if (producer) |idx| {
+                const w_cost = types.getUnitStats(.Worker, self.faction).cost;
+                if (ai_money.* >= w_cost and production_queue.queueUnit(.Worker, self.faction, idx)) {
+                    ai_money.* -= w_cost;
+                    self.state = .Producing;
+                    return;
                 }
             }
         }
 
-        // Produce units if we have few
-        if (ai_unit_count < 8 and production_queue.count == 0) {
-            const infantry_cost = types.getUnitStats(.Infantry, self.faction).cost;
-            const tank_cost = types.getUnitStats(.Battlemaster, self.faction).cost;
+        if (combat_count >= self.max_army) return;
 
-            // Prefer tanks if we can afford them
-            if (factory_idx) |idx| {
-                if (ai_money.* >= tank_cost) {
-                    const unit_type: types.UnitType = switch (self.faction) {
-                        .China => .Battlemaster,
-                        .GLA => .Scorpion,
-                        .USA => .Crusader,
-                    };
-                    if (production_queue.queueUnit(unit_type, self.faction, idx)) {
-                        ai_money.* -= tank_cost;
-                        std.debug.print("[AI] Queued tank production, money: {d}\n", .{ai_money.*});
-                    }
+        // Mixed unit composition cycling through infantry, light vehicles, main tanks, and heavy/air
+        const slot = self.build_step % 4;
+        self.build_step += 1;
+
+        var chosen_unit: types.UnitType = .Infantry;
+        var producer_idx: ?usize = null;
+
+        if (slot == 0 and barracks_idx != null) {
+            chosen_unit = .Infantry;
+            producer_idx = barracks_idx;
+        } else if (factory_idx) |f_idx| {
+            producer_idx = f_idx;
+            chosen_unit = switch (self.faction) {
+                .USA => switch (slot) {
+                    1 => .Humvee,
+                    2 => .Crusader,
+                    3 => if (self.difficulty == .Hard) .Comanche else .Paladin,
+                    else => .Crusader,
+                },
+                .China => switch (slot) {
+                    1 => .QuadCannon,
+                    2 => .Battlemaster,
+                    3 => if (self.difficulty == .Easy) .Battlemaster else .Overlord,
+                    else => .Battlemaster,
+                },
+                .GLA => switch (slot) {
+                    1 => .Technical,
+                    2 => .Scorpion,
+                    3 => .QuadCannon,
+                    else => .Scorpion,
+                },
+            };
+        } else if (barracks_idx) |b_idx| {
+            chosen_unit = .Infantry;
+            producer_idx = b_idx;
+        }
+
+        if (producer_idx) |idx| {
+            const cost = types.getUnitStats(chosen_unit, self.faction).cost;
+            if (ai_money.* >= cost) {
+                if (production_queue.queueUnit(chosen_unit, self.faction, idx)) {
+                    ai_money.* -= cost;
+                    self.state = .Producing;
                 }
-            } else if (barracks_idx) |idx| {
-                // Fall back to infantry
-                if (ai_money.* >= infantry_cost) {
-                    if (production_queue.queueUnit(.Infantry, self.faction, idx)) {
-                        ai_money.* -= infantry_cost;
-                        std.debug.print("[AI] Queued infantry production, money: {d}\n", .{ai_money.*});
-                    }
+            } else if (barracks_idx) |b_idx| {
+                // Fallback to infantry if low on funds
+                const inf_cost = types.getUnitStats(.Infantry, self.faction).cost;
+                if (ai_money.* >= inf_cost and production_queue.queueUnit(.Infantry, self.faction, b_idx)) {
+                    ai_money.* -= inf_cost;
+                    self.state = .Producing;
                 }
             }
         }
@@ -124,97 +235,149 @@ pub const AIController = struct {
         unit_manager: *units.UnitManager,
         building_manager: *buildings.BuildingManager,
     ) void {
-        // Find enemy command center or units to attack
-        var target_x: f32 = 400; // Default target area
-        var target_y: f32 = 400;
+        const base = self.getBaseCenter(building_manager);
 
-        // Find player command center
-        for (building_manager.buildings[0..building_manager.count]) |building| {
-            if (building.faction != self.faction and building.building_type == .CommandCenter) {
-                target_x = building.x + building.width / 2;
-                target_y = building.y + building.height / 2;
-                break;
+        // Find nearest enemy Command Center first, otherwise nearest enemy building, otherwise nearest enemy unit
+        var found_target = false;
+        var target_x: f32 = types.WORLD_WIDTH * 0.5;
+        var target_y: f32 = types.WORLD_HEIGHT * 0.5;
+        var best_dist: f32 = 1e9;
+
+        // Priority 1: Enemy Command Center
+        for (building_manager.buildings[0..building_manager.count]) |b| {
+            if (!b.is_alive or b.faction == self.faction or b.building_type != .CommandCenter) continue;
+            const dx = b.centerX() - base.x;
+            const dy = b.centerY() - base.y;
+            const d = dx * dx + dy * dy;
+            if (d < best_dist) {
+                best_dist = d;
+                target_x = b.centerX();
+                target_y = b.centerY();
+                found_target = true;
             }
         }
 
-        // Find closest enemy unit if no command center
-        var found_enemy = false;
-        var closest_dist: f32 = 10000;
-        for (unit_manager.units[0..unit_manager.count]) |unit| {
-            if (unit.faction != self.faction and unit.is_alive) {
-                // Calculate distance from our base
-                const dx = unit.x - 700; // Approximate AI base position
-                const dy = unit.y - 400;
-                const dist = @sqrt(dx * dx + dy * dy);
-                if (dist < closest_dist) {
-                    closest_dist = dist;
-                    target_x = unit.x;
-                    target_y = unit.y;
-                    found_enemy = true;
+        // Priority 2: Any enemy building
+        if (!found_target) {
+            for (building_manager.buildings[0..building_manager.count]) |b| {
+                if (!b.is_alive or b.faction == self.faction) continue;
+                const dx = b.centerX() - base.x;
+                const dy = b.centerY() - base.y;
+                const d = dx * dx + dy * dy;
+                if (d < best_dist) {
+                    best_dist = d;
+                    target_x = b.centerX();
+                    target_y = b.centerY();
+                    found_target = true;
                 }
             }
         }
 
-        self.last_attack_target_x = target_x;
-        self.last_attack_target_y = target_y;
-
-        // Send AI units to attack
-        var sent_count: usize = 0;
-        for (unit_manager.units[0..unit_manager.count]) |*unit| {
-            if (unit.faction == self.faction and unit.is_alive) {
-                // Add some spread to the attack
-                const spread_x = @as(f32, @floatFromInt(@mod(@as(i32, @intCast(sent_count)), 3))) * 30.0 - 30.0;
-                const spread_y = @as(f32, @floatFromInt(sent_count / 3)) * 30.0;
-                unit.moveTo(target_x + spread_x, target_y + spread_y);
-                sent_count += 1;
+        // Priority 3: Nearest enemy unit
+        if (!found_target) {
+            for (unit_manager.units[0..unit_manager.count]) |u| {
+                if (!u.is_alive or u.faction == self.faction) continue;
+                const dx = u.x - base.x;
+                const dy = u.y - base.y;
+                const d = dx * dx + dy * dy;
+                if (d < best_dist) {
+                    best_dist = d;
+                    target_x = u.x;
+                    target_y = u.y;
+                    found_target = true;
+                }
             }
         }
 
-        if (sent_count > 0) {
-            std.debug.print("[AI] Launched attack with {d} units to ({d:.0}, {d:.0})\n", .{ sent_count, target_x, target_y });
+        if (!found_target) return;
+
+        self.last_attack_target_x = target_x;
+        self.last_attack_target_y = target_y;
+        self.state = .Attacking;
+
+        // Count available combat units (never send workers!)
+        var combat_units: usize = 0;
+        for (unit_manager.units[0..unit_manager.count]) |u| {
+            if (u.faction == self.faction and u.is_alive and u.unit_type != .Worker) {
+                combat_units += 1;
+            }
+        }
+        // Keep up to 2 home defenders when army has >= 5 units
+        const reserve_defenders: usize = if (combat_units >= 5) 2 else 0;
+        var skipped: usize = 0;
+        var sent_count: usize = 0;
+
+        for (unit_manager.units[0..unit_manager.count]) |*unit| {
+            if (unit.faction != self.faction or !unit.is_alive or unit.unit_type == .Worker) continue;
+            if (skipped < reserve_defenders) {
+                skipped += 1;
+                continue;
+            }
+            const spread_x = @as(f32, @floatFromInt(@mod(@as(i32, @intCast(sent_count)), 4))) * 34.0 - 50.0;
+            const spread_y = @as(f32, @floatFromInt(sent_count / 4)) * 34.0 - 20.0;
+            unit.attackMoveTo(target_x + spread_x, target_y + spread_y);
+            sent_count += 1;
         }
     }
 
-    fn updateUnits(
+    fn defendBase(
         self: *AIController,
         unit_manager: *units.UnitManager,
         building_manager: *buildings.BuildingManager,
     ) void {
-        _ = building_manager;
+        // Check if any enemy is threatening one of our buildings
+        var threat_x: f32 = 0;
+        var threat_y: f32 = 0;
+        var under_attack = false;
+        const defense_radius_sq: f32 = 340.0 * 340.0;
 
-        // Make idle units patrol or defend
-        for (unit_manager.units[0..unit_manager.count]) |*unit| {
-            if (unit.faction != self.faction or !unit.is_alive) continue;
-
-            // Check if unit is idle (at target position)
-            const dx = unit.target_x - unit.x;
-            const dy = unit.target_y - unit.y;
-            const dist = @sqrt(dx * dx + dy * dy);
-
-            if (dist < 5.0) {
-                // Unit is idle - look for nearby enemies
-                var closest_enemy: ?usize = null;
-                var closest_dist: f32 = unit.attack_range * 1.5; // Slightly beyond attack range
-
-                for (unit_manager.units[0..unit_manager.count], 0..) |other, j| {
-                    if (other.faction == self.faction or !other.is_alive) continue;
-
-                    const enemy_dx = other.x - unit.x;
-                    const enemy_dy = other.y - unit.y;
-                    const enemy_dist = @sqrt(enemy_dx * enemy_dx + enemy_dy * enemy_dy);
-
-                    if (enemy_dist < closest_dist) {
-                        closest_dist = enemy_dist;
-                        closest_enemy = j;
-                    }
+        outer: for (building_manager.buildings[0..building_manager.count]) |b| {
+            if (!b.is_alive or b.faction != self.faction) continue;
+            for (unit_manager.units[0..unit_manager.count]) |enemy| {
+                if (!enemy.is_alive or enemy.faction == self.faction) continue;
+                const dx = enemy.x - b.centerX();
+                const dy = enemy.y - b.centerY();
+                if (dx * dx + dy * dy <= defense_radius_sq) {
+                    threat_x = enemy.x;
+                    threat_y = enemy.y;
+                    under_attack = true;
+                    break :outer;
                 }
+            }
+        }
 
-                // Move towards nearby enemy
-                if (closest_enemy) |enemy_idx| {
-                    const enemy = &unit_manager.units[enemy_idx];
-                    unit.moveTo(enemy.x, enemy.y);
+        if (under_attack) {
+            self.state = .Defending;
+            for (unit_manager.units[0..unit_manager.count]) |*unit| {
+                if (unit.faction != self.faction or !unit.is_alive or unit.unit_type == .Worker) continue;
+                if (unit.isIdle()) {
+                    unit.attackMoveTo(threat_x, threat_y);
                 }
             }
         }
     }
 };
+
+test "AI trains units and excludes workers from attack waves" {
+    var ai = AIController.initWithDifficulty(.China, .Hard);
+    var um = units.UnitManager.init();
+    var bm = buildings.BuildingManager.init();
+    var pq = buildings.ProductionQueue.init();
+    var money: i32 = 3000;
+
+    _ = bm.addBuilding(buildings.Building.create(1500, 1000, .CommandCenter, .China));
+    _ = bm.addBuilding(buildings.Building.create(1400, 1000, .WarFactory, .China));
+    _ = bm.addBuilding(buildings.Building.create(120, 140, .CommandCenter, .USA));
+
+    const w_idx = um.addUnit(units.Unit.create(1500, 1060, .China, .Worker)).?;
+    const t_idx = um.addUnit(units.Unit.create(1450, 1060, .China, .Battlemaster)).?;
+
+    ai.update(2.0, &um, &bm, &pq, &money);
+    try std.testing.expect(pq.count > 0);
+
+    ai.update(40.0, &um, &bm, &pq, &money);
+    // Worker must NOT be sent to attack USA base
+    try std.testing.expectApproxEqAbs(@as(f32, 1500.0), um.units[w_idx].target_x, 1.0);
+    // Tank must be sent toward USA CC
+    try std.testing.expect(um.units[t_idx].attack_move);
+}

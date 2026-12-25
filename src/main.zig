@@ -241,13 +241,11 @@ const MainState = struct {
     fog_of_war: game.FogOfWar,
     fog_enabled: bool,
 
-    // AI Controllers (for enemy factions)
-    ai_china: game.AIController,
-    ai_gla: game.AIController,
-    ai_china_money: i32,
-    ai_gla_money: i32,
-    ai_china_production: game.ProductionQueue,
-    ai_gla_production: game.ProductionQueue,
+    // AI Controllers (for the 2 enemy factions)
+    difficulty: game.Difficulty,
+    ai_enemies: [2]game.AIController,
+    ai_money: [2]i32,
+    ai_production: [2]game.ProductionQueue,
 
     // Resource gathering
     supply_manager: game.SupplyManager,
@@ -291,12 +289,10 @@ const MainState = struct {
             .show_minimap = true,
             .fog_of_war = game.FogOfWar.init(),
             .fog_enabled = true,
-            .ai_china = game.AIController.init(.China),
-            .ai_gla = game.AIController.init(.GLA),
-            .ai_china_money = 2000,
-            .ai_gla_money = 2000,
-            .ai_china_production = game.ProductionQueue.init(),
-            .ai_gla_production = game.ProductionQueue.init(),
+            .difficulty = .Normal,
+            .ai_enemies = .{ game.AIController.initWithDifficulty(.China, .Normal), game.AIController.initWithDifficulty(.GLA, .Normal) },
+            .ai_money = .{ 2500, 2500 },
+            .ai_production = .{ game.ProductionQueue.init(), game.ProductionQueue.init() },
             .supply_manager = game.SupplyManager.init(),
             .worker_manager = game.WorkerManager.init(),
             .construction_manager = game.ConstructionManager.init(),
@@ -305,36 +301,72 @@ const MainState = struct {
             .frame_count = 0,
         };
 
-        // Start in skirmish mode with initial units/buildings
-        state.game_state.startSkirmish();
+        state.setupMatch(.USA, .Normal);
+        return state;
+    }
 
-        // Add supply piles spread across the 2000x1400 battlefield
-        _ = state.supply_manager.addPile(game.SupplyPile.create(380, 440, 4000)); // Near USA base
-        _ = state.supply_manager.addPile(game.SupplyPile.create(960, 680, 5000)); // Contested center
-        _ = state.supply_manager.addPile(game.SupplyPile.create(640, 1020, 4000)); // South-west expansion
-        _ = state.supply_manager.addPile(game.SupplyPile.create(1360, 1140, 4000)); // Near China base
-        _ = state.supply_manager.addPile(game.SupplyPile.create(1380, 320, 4000)); // Near GLA base
+    pub fn setupMatch(self: *MainState, faction: game.Faction, difficulty: game.Difficulty) void {
+        self.difficulty = difficulty;
+        self.game_state = game.GameState.init();
+        self.game_state.startSkirmishWithFaction(faction);
 
-        // Add USA worker unit
-        const worker_idx = state.game_state.unit_manager.addUnit(game.Unit.create(280, 370, .USA, .Worker));
-        if (worker_idx) |idx| {
-            _ = state.worker_manager.registerWorker(idx);
+        // Reset visual effects & combat
+        self.explosion_count = 0;
+        self.muzzle_flash_count = 0;
+        self.order_marker_count = 0;
+        self.combat_system = game.CombatSystem.init();
+        self.attack_move_mode = false;
+
+        // Reset selection & groups
+        self.selection_start_x = 0;
+        self.selection_start_y = 0;
+        self.is_selecting = false;
+        self.selected_unit_count = 0;
+        for (0..10) |i| {
+            self.unit_groups[i].clear();
         }
 
-        // Add GLA base (top-right quadrant) & starting units
-        _ = state.game_state.building_manager.addBuilding(game.Building.create(1600, 140, .CommandCenter, .GLA));
-        _ = state.game_state.building_manager.addBuilding(game.Building.create(1480, 140, .Barracks, .GLA));
-        _ = state.game_state.building_manager.addBuilding(game.Building.create(1600, 260, .WarFactory, .GLA));
-        _ = state.game_state.building_manager.addBuilding(game.Building.create(1480, 260, .SupplyCenter, .GLA));
+        // Reset fog of war
+        self.fog_of_war = game.FogOfWar.init();
 
-        _ = state.game_state.unit_manager.addUnit(game.Unit.create(1420, 360, .GLA, .Technical));
-        _ = state.game_state.unit_manager.addUnit(game.Unit.create(1480, 380, .GLA, .Scorpion));
-        _ = state.game_state.unit_manager.addUnit(game.Unit.create(1400, 400, .GLA, .Infantry));
-        _ = state.game_state.unit_manager.addUnit(game.Unit.create(1430, 400, .GLA, .Infantry));
+        // Setup 2 enemy AI factions dynamically
+        const enemies = game.GameState.getEnemyFactions(faction);
+        const start_money: i32 = switch (difficulty) {
+            .Easy => 1800,
+            .Normal => 2600,
+            .Hard => 4000,
+        };
+        for (0..2) |i| {
+            self.ai_enemies[i] = game.AIController.initWithDifficulty(enemies[i], difficulty);
+            self.ai_money[i] = start_money;
+            self.ai_production[i] = game.ProductionQueue.init();
+        }
 
-        state.centerOnCommandCenter();
+        // Supply piles across the 2000x1400 battlefield
+        self.supply_manager = game.SupplyManager.init();
+        self.worker_manager = game.WorkerManager.init();
+        _ = self.supply_manager.addPile(game.SupplyPile.create(390, 450, 4500)); // Near player base
+        _ = self.supply_manager.addPile(game.SupplyPile.create(980, 690, 6000)); // Contested center
+        _ = self.supply_manager.addPile(game.SupplyPile.create(640, 1060, 4500)); // South-west expansion
+        _ = self.supply_manager.addPile(game.SupplyPile.create(1340, 1140, 4500)); // Near enemy 0 base
+        _ = self.supply_manager.addPile(game.SupplyPile.create(1350, 340, 4500)); // Near enemy 1 base
 
-        return state;
+        // Starting workers for all 3 factions (auto-registered!)
+        if (self.game_state.unit_manager.addUnit(game.Unit.create(280, 370, faction, .Worker))) |idx| {
+            _ = self.worker_manager.registerWorker(idx);
+        }
+        if (self.game_state.unit_manager.addUnit(game.Unit.create(1450, 1020, enemies[0], .Worker))) |idx| {
+            _ = self.worker_manager.registerWorker(idx);
+        }
+        if (self.game_state.unit_manager.addUnit(game.Unit.create(1450, 310, enemies[1], .Worker))) |idx| {
+            _ = self.worker_manager.registerWorker(idx);
+        }
+
+        self.construction_manager = game.ConstructionManager.init();
+        self.victory_checker = game.VictoryChecker.init();
+        self.frame_count = 0;
+
+        self.centerOnCommandCenter();
     }
 
     pub fn screenToWorldX(self: *const MainState, sx: f32) f32 {
@@ -562,81 +594,7 @@ const MainState = struct {
 
     // Reset game to initial state (for New Game / Restart)
     pub fn reset(self: *MainState) void {
-        std.debug.print("[GAME] Resetting game state...\n", .{});
-
-        // Reset core game state
-        self.game_state = game.GameState.init();
-        self.game_state.startSkirmish();
-
-        // Reset visual effects & combat
-        self.explosion_count = 0;
-        self.muzzle_flash_count = 0;
-        self.order_marker_count = 0;
-        self.combat_system = game.CombatSystem.init();
-        self.attack_move_mode = false;
-
-        // Reset selection
-        self.selection_start_x = 0;
-        self.selection_start_y = 0;
-        self.is_selecting = false;
-        self.selected_unit_count = 0;
-
-        // Reset unit groups
-        for (0..10) |i| {
-            self.unit_groups[i].clear();
-        }
-
-        // Reset fog of war
-        self.fog_of_war = game.FogOfWar.init();
-
-        // Reset AI controllers
-        self.ai_china = game.AIController.init(.China);
-        self.ai_gla = game.AIController.init(.GLA);
-        self.ai_china_money = 2000;
-        self.ai_gla_money = 2000;
-        self.ai_china_production = game.ProductionQueue.init();
-        self.ai_gla_production = game.ProductionQueue.init();
-
-        // Reset resource gathering
-        self.supply_manager = game.SupplyManager.init();
-        self.worker_manager = game.WorkerManager.init();
-
-        // Add supply piles spread across the 2000x1400 battlefield
-        _ = self.supply_manager.addPile(game.SupplyPile.create(380, 440, 4000));
-        _ = self.supply_manager.addPile(game.SupplyPile.create(960, 680, 5000));
-        _ = self.supply_manager.addPile(game.SupplyPile.create(640, 1020, 4000));
-        _ = self.supply_manager.addPile(game.SupplyPile.create(1360, 1140, 4000));
-        _ = self.supply_manager.addPile(game.SupplyPile.create(1380, 320, 4000));
-
-        // Add USA worker unit
-        const worker_idx = self.game_state.unit_manager.addUnit(game.Unit.create(280, 370, .USA, .Worker));
-        if (worker_idx) |idx| {
-            _ = self.worker_manager.registerWorker(idx);
-        }
-
-        // GLA buildings & units (top-right quadrant)
-        _ = self.game_state.building_manager.addBuilding(game.Building.create(1600, 140, .CommandCenter, .GLA));
-        _ = self.game_state.building_manager.addBuilding(game.Building.create(1480, 140, .Barracks, .GLA));
-        _ = self.game_state.building_manager.addBuilding(game.Building.create(1600, 260, .WarFactory, .GLA));
-        _ = self.game_state.building_manager.addBuilding(game.Building.create(1480, 260, .SupplyCenter, .GLA));
-
-        _ = self.game_state.unit_manager.addUnit(game.Unit.create(1420, 360, .GLA, .Technical));
-        _ = self.game_state.unit_manager.addUnit(game.Unit.create(1480, 380, .GLA, .Scorpion));
-        _ = self.game_state.unit_manager.addUnit(game.Unit.create(1400, 400, .GLA, .Infantry));
-        _ = self.game_state.unit_manager.addUnit(game.Unit.create(1430, 400, .GLA, .Infantry));
-
-        self.centerOnCommandCenter();
-
-        // Reset construction
-        self.construction_manager = game.ConstructionManager.init();
-
-        // Reset victory checker
-        self.victory_checker = game.VictoryChecker.init();
-
-        // Reset frame count
-        self.frame_count = 0;
-
-        std.debug.print("[GAME] Game reset complete!\n", .{});
+        self.setupMatch(self.game_state.player_faction, self.difficulty);
     }
 };
 
@@ -1125,29 +1083,16 @@ fn updateGame(state: *MainState, dt: f32) void {
         }
     }
 
-    // Update AI production queues
+    // Update AI production queues & AI controllers
     updateAIProduction(state, dt);
-
-    // Update AI controllers
-    state.ai_china.update(
-        dt,
-        &state.game_state.unit_manager,
-        &state.game_state.building_manager,
-        &state.ai_china_production,
-        &state.ai_china_money,
-    );
-    state.ai_gla.update(
-        dt,
-        &state.game_state.unit_manager,
-        &state.game_state.building_manager,
-        &state.ai_gla_production,
-        &state.ai_gla_money,
-    );
-
-    // Give AI income over time
-    if (state.frame_count % 120 == 0) { // Every 2 seconds at 60fps
-        state.ai_china_money += 100;
-        state.ai_gla_money += 100;
+    for (0..2) |i| {
+        state.ai_enemies[i].update(
+            dt,
+            &state.game_state.unit_manager,
+            &state.game_state.building_manager,
+            &state.ai_production[i],
+            &state.ai_money[i],
+        );
     }
 
     // Update fog of war
@@ -1171,28 +1116,15 @@ fn updateGame(state: *MainState, dt: f32) void {
 }
 
 fn updateAIProduction(state: *MainState, dt: f32) void {
-    // Update China AI production
-    if (state.ai_china_production.update(dt)) |completed| {
-        if (state.game_state.building_manager.getBuilding(completed.building_idx)) |building| {
-            if (building.is_alive) {
-                const spawn = building.getSpawnPoint();
-                if (state.game_state.unit_manager.addUnit(game.Unit.create(spawn.x, spawn.y, .China, completed.unit_type))) |u_idx| {
-                    if (completed.unit_type == .Worker) {
-                        _ = state.worker_manager.registerWorker(u_idx);
-                    }
-                }
-            }
-        }
-    }
-
-    // Update GLA AI production
-    if (state.ai_gla_production.update(dt)) |completed| {
-        if (state.game_state.building_manager.getBuilding(completed.building_idx)) |building| {
-            if (building.is_alive) {
-                const spawn = building.getSpawnPoint();
-                if (state.game_state.unit_manager.addUnit(game.Unit.create(spawn.x, spawn.y, .GLA, completed.unit_type))) |u_idx| {
-                    if (completed.unit_type == .Worker) {
-                        _ = state.worker_manager.registerWorker(u_idx);
+    for (0..2) |i| {
+        if (state.ai_production[i].update(dt)) |completed| {
+            if (state.game_state.building_manager.getBuilding(completed.building_idx)) |building| {
+                if (building.is_alive) {
+                    const spawn = building.getSpawnPoint();
+                    if (state.game_state.unit_manager.addUnit(game.Unit.create(spawn.x, spawn.y, state.ai_enemies[i].faction, completed.unit_type))) |u_idx| {
+                        if (completed.unit_type == .Worker) {
+                            _ = state.worker_manager.registerWorker(u_idx);
+                        }
                     }
                 }
             }
@@ -1333,10 +1265,13 @@ fn updateWorkers(state: *MainState, dt: f32) void {
                             if (dist < dropoff_distance) {
                                 if (unit.faction == state.game_state.player_faction) {
                                     state.game_state.player_money += worker.carried_resources;
-                                } else if (unit.faction == .China) {
-                                    state.ai_china_money += worker.carried_resources;
-                                } else if (unit.faction == .GLA) {
-                                    state.ai_gla_money += worker.carried_resources;
+                                } else {
+                                    for (0..2) |ai_i| {
+                                        if (state.ai_enemies[ai_i].faction == unit.faction) {
+                                            state.ai_money[ai_i] += worker.carried_resources;
+                                            break;
+                                        }
+                                    }
                                 }
                                 worker.carried_resources = 0;
 
@@ -1465,8 +1400,8 @@ fn processCombat(state: *MainState, dt: f32) void {
     for (state.game_state.building_manager.getBuildings(), 0..) |b, b_idx| {
         if (!b.is_alive) {
             _ = state.game_state.production_queue.cancelForBuilding(b_idx);
-            _ = state.ai_china_production.cancelForBuilding(b_idx);
-            _ = state.ai_gla_production.cancelForBuilding(b_idx);
+            _ = state.ai_production[0].cancelForBuilding(b_idx);
+            _ = state.ai_production[1].cancelForBuilding(b_idx);
         }
     }
 }
