@@ -4,6 +4,7 @@ const types = @import("types.zig");
 const buildings = @import("buildings.zig");
 const resources = @import("resources.zig");
 const fog = @import("fog.zig");
+const maps = @import("maps.zig");
 
 // Construction state for buildings being built
 pub const ConstructionState = enum {
@@ -45,6 +46,7 @@ pub const BuildPlacement = struct {
         self: *BuildPlacement,
         world_x: f32,
         world_y: f32,
+        map_type: types.MapType,
         building_manager: *const buildings.BuildingManager,
         supply_manager: *const resources.SupplyManager,
         sites: []const ConstructionSite,
@@ -74,8 +76,10 @@ pub const BuildPlacement = struct {
             }
         }
 
-        // 3. Cannot overlap existing alive buildings
-        if (building_manager.overlapsRect(tlx, tly, stats.width, stats.height, 8.0)) {
+        // 3. Cannot overlap existing alive buildings or map obstacles (water/rock/city blocks)
+        if (building_manager.overlapsRect(tlx, tly, stats.width, stats.height, 8.0) or
+            maps.overlapsMapObstacle(map_type, tlx, tly, stats.width, stats.height, 6.0))
+        {
             self.is_valid = false;
             return;
         }
@@ -194,12 +198,13 @@ pub const ConstructionManager = struct {
         self: *ConstructionManager,
         world_x: f32,
         world_y: f32,
+        map_type: types.MapType,
         building_manager: *const buildings.BuildingManager,
         supply_manager: *const resources.SupplyManager,
         fog_of_war: ?*const fog.FogOfWar,
     ) void {
         if (self.current_placement) |*placement| {
-            placement.updatePosition(world_x, world_y, building_manager, supply_manager, self.sites[0..self.count], fog_of_war);
+            placement.updatePosition(world_x, world_y, map_type, building_manager, supply_manager, self.sites[0..self.count], fog_of_war);
         }
     }
 
@@ -268,11 +273,15 @@ test "construction placement rejects overlaps and aligns ghost with site" {
 
     cm.startPlacement(.PowerPlant, .USA);
     // Overlapping existing barracks should be invalid
-    cm.updatePlacementPosition(220, 220, &bm, &sm, null);
+    cm.updatePlacementPosition(220, 220, .DesertFury, &bm, &sm, null);
+    try std.testing.expect(!cm.getPlacement().?.is_valid);
+
+    // Building in Twin Rivers deep water should be invalid
+    cm.updatePlacementPosition(950, 460, .TwinRivers, &bm, &sm, null);
     try std.testing.expect(!cm.getPlacement().?.is_valid);
 
     // Open area should be valid and confirm exact top-left
-    cm.updatePlacementPosition(500, 500, &bm, &sm, null);
+    cm.updatePlacementPosition(500, 500, .DesertFury, &bm, &sm, null);
     try std.testing.expect(cm.getPlacement().?.is_valid);
     const site_idx = cm.confirmPlacement().?;
     const stats = types.getBuildingStats(.PowerPlant);

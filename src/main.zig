@@ -1669,14 +1669,20 @@ fn updateGame(state: *MainState, dt: f32) void {
         unit.update(dt);
     }
 
-    // Soft separation & building obstacle collision avoidance
+    // Soft separation & building + map obstacle collision avoidance
     state.game_state.unit_manager.resolveSeparation(dt);
-    var obs_buf: [game.MAX_BUILDINGS]game.units.ObstacleRect = undefined;
+    var obs_buf: [game.MAX_BUILDINGS + 12]game.units.ObstacleRect = undefined;
     var obs_count: usize = 0;
     for (state.game_state.building_manager.getBuildings()) |b| {
         if (!b.is_alive) continue;
         obs_buf[obs_count] = .{ .x = b.x, .y = b.y, .width = b.width, .height = b.height };
         obs_count += 1;
+    }
+    for (game.maps.getMapObstacles(state.current_map)) |mo| {
+        if (obs_count < obs_buf.len) {
+            obs_buf[obs_count] = mo.toRect();
+            obs_count += 1;
+        }
     }
     state.game_state.unit_manager.resolveObstacleCollisions(obs_buf[0..obs_count]);
 
@@ -2057,6 +2063,7 @@ fn updateConstruction(state: *MainState, dt: f32) void {
         state.construction_manager.updatePlacementPosition(
             state.screenToWorldX(state.current_mouse_x),
             state.screenToWorldY(state.current_mouse_y),
+            state.current_map,
             &state.game_state.building_manager,
             &state.supply_manager,
             fow_ptr,
@@ -2638,14 +2645,20 @@ fn renderTerrain(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
             sprite_renderer_draw_line(renderer, ctx, 960 - cam_x, 680 - cam_y, 1560 - cam_x, 220 - cam_y, 2.0, 0.72, 0.66, 0.38, 0.45);
         },
         .TwinRivers => {
-            // Winding shimmering river channel + 3 strategic steel bridges!
+            // Shimmering deep river segments matching exact collision geometry + 3 steel bridges
             const shimmer: f32 = 0.04 * @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.08);
-            sprite_renderer_draw_line(renderer, ctx, 980 - cam_x, 0 - cam_y, 920 - cam_x, 680 - cam_y, 68.0, 0.14, 0.38 + shimmer, 0.58 + shimmer, 0.88);
-            sprite_renderer_draw_line(renderer, ctx, 920 - cam_x, 680 - cam_y, 1020 - cam_x, 1400 - cam_y, 68.0, 0.14, 0.38 + shimmer, 0.58 + shimmer, 0.88);
-            // Bridges at North, Center, and South crossings
-            sprite_renderer_draw_rect(renderer, ctx, 895 - cam_x, 260 - cam_y, 125, 58, 0.46, 0.44, 0.42, 0.98);
-            sprite_renderer_draw_rect(renderer, ctx, 865 - cam_x, 650 - cam_y, 130, 68, 0.48, 0.46, 0.43, 0.98);
-            sprite_renderer_draw_rect(renderer, ctx, 925 - cam_x, 1040 - cam_y, 125, 58, 0.46, 0.44, 0.42, 0.98);
+            for (game.maps.getMapObstacles(.TwinRivers)) |seg| {
+                sprite_renderer_draw_rect(renderer, ctx, seg.x - 6 - cam_x, seg.y - cam_y, seg.width + 12, seg.height, 0.36, 0.34, 0.24, 0.8);
+                sprite_renderer_draw_rect(renderer, ctx, seg.x - cam_x, seg.y - cam_y, seg.width, seg.height, 0.12, 0.38 + shimmer, 0.62 + shimmer, 0.94);
+                sprite_renderer_draw_rect(renderer, ctx, seg.x + 12 - cam_x, seg.y - cam_y, seg.width - 24, seg.height, 0.18, 0.48 + shimmer, 0.72 + shimmer, 0.6);
+            }
+            // Bridges at North, Center, and South crossings with steel guard rails
+            const bridges = [_][4]f32{ .{ 895, 255, 130, 70 }, .{ 888, 645, 130, 80 }, .{ 915, 1035, 130, 70 } };
+            for (bridges) |br| {
+                sprite_renderer_draw_rect(renderer, ctx, br[0] - cam_x, br[1] - cam_y, br[2], br[3], 0.44, 0.43, 0.42, 0.98);
+                sprite_renderer_draw_rect(renderer, ctx, br[0] - cam_x, br[1] - cam_y, br[2], 5, 0.75, 0.68, 0.25, 0.95);
+                sprite_renderer_draw_rect(renderer, ctx, br[0] - cam_x, br[1] + br[3] - 5 - cam_y, br[2], 5, 0.75, 0.68, 0.25, 0.95);
+            }
         },
         .UrbanFortress => {
             // Urban avenues + fortified central concrete square
@@ -2653,7 +2666,23 @@ fn renderTerrain(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
             sprite_renderer_draw_rect(renderer, ctx, 940 - cam_x, 0 - cam_y, 84, game.WORLD_HEIGHT, 0.24, 0.25, 0.27, 0.9);
             sprite_renderer_draw_rect(renderer, ctx, 830 - cam_x, 540 - cam_y, 300, 280, 0.32, 0.33, 0.36, 0.92);
             sprite_renderer_draw_rect(renderer, ctx, 842 - cam_x, 552 - cam_y, 276, 256, 0.26, 0.27, 0.3, 0.9);
+            // Indestructible urban concrete building blocks
+            for (game.maps.getMapObstacles(.UrbanFortress)) |blk| {
+                sprite_renderer_draw_rect(renderer, ctx, blk.x + 6 - cam_x, blk.y + 6 - cam_y, blk.width, blk.height, 0.0, 0.0, 0.0, 0.35);
+                sprite_renderer_draw_rect(renderer, ctx, blk.x - cam_x, blk.y - cam_y, blk.width, blk.height, 0.34, 0.36, 0.4, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, blk.x + 8 - cam_x, blk.y + 8 - cam_y, blk.width - 16, blk.height - 16, 0.26, 0.28, 0.32, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, blk.x + 18 - cam_x, blk.y + 18 - cam_y, 24, 24, 0.42, 0.44, 0.48, 1.0);
+            }
         },
+    }
+
+    // Desert mesas
+    if (state.current_map == .DesertFury) {
+        for (game.maps.getMapObstacles(.DesertFury)) |rock| {
+            sprite_renderer_draw_rect(renderer, ctx, rock.x + 5 - cam_x, rock.y + 5 - cam_y, rock.width, rock.height, 0.0, 0.0, 0.0, 0.28);
+            sprite_renderer_draw_rect(renderer, ctx, rock.x - cam_x, rock.y - cam_y, rock.width, rock.height, 0.52, 0.41, 0.28, 1.0);
+            sprite_renderer_draw_rect(renderer, ctx, rock.x + 10 - cam_x, rock.y + 8 - cam_y, rock.width - 20, rock.height - 16, 0.62, 0.5, 0.34, 1.0);
+        }
     }
 
     // Concrete base aprons

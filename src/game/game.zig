@@ -13,6 +13,7 @@ pub const construction = @import("construction.zig");
 pub const victory = @import("victory.zig");
 pub const powers = @import("powers.zig");
 pub const crates = @import("crates.zig");
+pub const maps = @import("maps.zig");
 
 // Re-export commonly used types at top level
 pub const WORLD_WIDTH = types.WORLD_WIDTH;
@@ -126,4 +127,5 @@ test {
     _ = victory;
     _ = powers;
     _ = crates;
+    _ = maps;
 }
