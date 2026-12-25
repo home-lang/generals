@@ -6,9 +6,11 @@
 # standalone while consuming near-zero extra SSD space.
 #
 # Usage:
-#   ./scripts/install-macos.sh [--user] [--link]
-#     --user  Install to ~/Applications/Generals.app instead of /Applications/Generals.app
-#     --link  Symlink Resources/audio to repo assets/audio instead of APFS-cloning
+#   ./scripts/install-macos.sh [--user] [--link] [--optimize MODE] [--skip-build]
+#     --user             Install to ~/Applications/Generals.app instead of /Applications/Generals.app
+#     --link             Symlink Resources/audio to repo assets/audio instead of APFS-cloning
+#     --optimize MODE    Zig optimize mode (default: ReleaseFast; e.g. Debug, ReleaseSafe)
+#     --skip-build       Package existing zig-out/bin/generals without rebuilding
 
 set -euo pipefail
 
@@ -17,17 +19,28 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 INSTALL_BASE="/Applications"
 USE_SYMLINK=false
+OPT_MODE="ReleaseFast"
+SKIP_BUILD=false
 
-for arg in "$@"; do
-    case "$arg" in
-        --user) INSTALL_BASE="$HOME/Applications" ;;
-        --link) USE_SYMLINK=true ;;
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --user) INSTALL_BASE="$HOME/Applications"; shift ;;
+        --link) USE_SYMLINK=true; shift ;;
+        --skip-build) SKIP_BUILD=true; shift ;;
+        --optimize)
+            OPT_MODE="${2:?Missing argument for --optimize}"
+            shift 2
+            ;;
+        --optimize=*)
+            OPT_MODE="${1#--optimize=}"
+            shift
+            ;;
         -h|--help)
-            echo "Usage: $0 [--user] [--link]"
+            echo "Usage: $0 [--user] [--link] [--optimize MODE] [--skip-build]"
             exit 0
             ;;
         *)
-            echo "Unknown option: $arg" >&2
+            echo "Unknown option: $1" >&2
             exit 1
             ;;
     esac
@@ -43,9 +56,13 @@ CONTENTS="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS/MacOS"
 RESOURCES_DIR="$CONTENTS/Resources"
 
-echo "[1/5] Building Generals (ReleaseFast)..."
 cd "$PROJECT_DIR"
-zig build -j1 -Doptimize=ReleaseFast
+if [ "$SKIP_BUILD" = false ]; then
+    echo "[1/5] Building Generals ($OPT_MODE)..."
+    zig build -j1 -Doptimize="$OPT_MODE"
+else
+    echo "[1/5] Skipping build (--skip-build)..."
+fi
 
 BIN_SRC="$PROJECT_DIR/zig-out/bin/generals"
 if [ ! -f "$BIN_SRC" ]; then
@@ -78,9 +95,9 @@ cat > "$CONTENTS/Info.plist" << 'PLIST'
     <key>CFBundleSignature</key>
     <string>GNRL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.4</string>
+    <string>1.0.5</string>
     <key>CFBundleVersion</key>
-    <string>104</string>
+    <string>105</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleIconFile</key>
