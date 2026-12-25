@@ -229,15 +229,31 @@ pub const GameState = struct {
         return true;
     }
 
-    pub fn updateProduction(self: *GameState, dt: f32) ?struct { unit_idx: usize, unit_type: types.UnitType } {
+    pub const SpawnedUnit = struct {
+        unit_idx: usize,
+        unit_type: types.UnitType,
+    };
+
+    pub fn updateProduction(self: *GameState, dt: f32) ?SpawnedUnit {
+        var out: [buildings.MAX_QUEUE_ITEMS]SpawnedUnit = undefined;
+        const n = self.updateProductionParallel(dt, &out);
+        if (n > 0) return out[0];
+        return null;
+    }
+
+    pub fn updateProductionParallel(self: *GameState, dt: f32, out: []SpawnedUnit) usize {
         // Low power halves production speed for USA/China (authentic C&C Generals!)
         const pwr = self.building_manager.calculatePower(self.player_faction);
         self.player_power = pwr.net;
         const speed_mult: f32 = if (self.player_faction != .GLA and pwr.net < 0) 0.5 else 1.0;
 
-        if (self.production_queue.update(dt * speed_mult)) |completed| {
+        var done_buf: [buildings.MAX_QUEUE_ITEMS]buildings.CompletedProduction = undefined;
+        const done_n = self.production_queue.updateParallel(dt * speed_mult, &done_buf);
+        var spawned_n: usize = 0;
+
+        for (done_buf[0..done_n]) |completed| {
             if (self.building_manager.getBuilding(completed.building_idx)) |building| {
-                if (!building.is_alive) return null;
+                if (!building.is_alive) continue;
                 const spawn = building.getSpawnPoint();
                 var new_unit = units.Unit.create(spawn.x, spawn.y, self.player_faction, completed.unit_type);
                 if (self.armor_upgraded) {
@@ -252,14 +268,17 @@ pub const GameState = struct {
                     new_unit.attackMoveTo(building.rally_x, building.rally_y);
                 }
                 if (self.unit_manager.addUnit(new_unit)) |u_idx| {
-                    return .{ .unit_idx = u_idx, .unit_type = completed.unit_type };
+                    if (spawned_n < out.len) {
+                        out[spawned_n] = .{ .unit_idx = u_idx, .unit_type = completed.unit_type };
+                        spawned_n += 1;
+                    }
                 } else {
                     // Army hit MAX_UNITS cap while item was training -> refund full cost!
                     self.player_money += types.getUnitStats(completed.unit_type, self.player_faction).cost;
                 }
             }
         }
-        return null;
+        return spawned_n;
     }
 };
 

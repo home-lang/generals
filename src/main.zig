@@ -2264,8 +2264,10 @@ fn updateGame(state: *MainState, dt: f32) void {
     // Combat system (units vs units, units vs buildings, defense turrets, projectiles)
     processCombat(state, dt);
 
-    // Update production (player) & auto-register spawned workers + A* rally pathing + Rank 3 Veteran training!
-    if (state.game_state.updateProduction(dt * state.general_rank.productionSpeedMult())) |spawned| {
+    // Update parallel per-building production (Barracks, War Factories, and CC train simultaneously!)
+    var spawned_buf: [game.buildings.MAX_QUEUE_ITEMS]game.GameState.SpawnedUnit = undefined;
+    const spawned_n = state.game_state.updateProductionParallel(dt * state.general_rank.productionSpeedMult(), &spawned_buf);
+    for (spawned_buf[0..spawned_n]) |spawned| {
         if (spawned.unit_type == .Worker) {
             _ = state.worker_manager.registerWorker(spawned.unit_idx);
         } else if (state.game_state.unit_manager.getUnit(spawned.unit_idx)) |u| {
@@ -4073,11 +4075,12 @@ fn renderBuildings(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const
             sprite_renderer_draw_filled_circle(renderer, ctx, cx - 4, cy - 2, 7, 1.0, 0.45, 0.08, pulse);
         }
 
-        // On-building production progress bar if this building is currently training the front queued unit
-        if (state.game_state.production_queue.count > 0 and state.game_state.production_queue.items[0].building_idx == i and building.faction == state.game_state.player_faction) {
-            const p = state.game_state.production_queue.getProgress();
-            sprite_renderer_draw_rect(renderer, ctx, sx, sy + building.height + 4, building.width, 5, 0.1, 0.12, 0.18, 0.9);
-            sprite_renderer_draw_rect(renderer, ctx, sx + 1, sy + building.height + 5, (building.width - 2) * p, 3, 0.25, 0.88, 1.0, 1.0);
+        // On-building live production progress bar for EVERY producing building simultaneously!
+        if (building.faction == state.game_state.player_faction) {
+            if (state.game_state.production_queue.getBuildingProgress(i)) |p| {
+                sprite_renderer_draw_rect(renderer, ctx, sx, sy + building.height + 4, building.width, 5, 0.1, 0.12, 0.18, 0.9);
+                sprite_renderer_draw_rect(renderer, ctx, sx + 1, sy + building.height + 5, (building.width - 2) * std.math.clamp(p, 0.0, 1.0), 3, 0.25, 0.88, 1.0, 1.0);
+            }
         }
 
         // Health bar

@@ -124,9 +124,9 @@ pub const CompletedProduction = struct {
     building_idx: usize,
 };
 
-pub const MAX_QUEUE_ITEMS = 8;
+pub const MAX_QUEUE_ITEMS = 16;
 
-// Production queue
+// Production queue (supports simultaneous parallel production across distinct buildings!)
 pub const ProductionQueue = struct {
     items: [MAX_QUEUE_ITEMS]ProductionItem,
     count: usize,
@@ -157,27 +157,59 @@ pub const ProductionQueue = struct {
     }
 
     pub fn update(self: *ProductionQueue, dt: f32) ?CompletedProduction {
-        if (self.count == 0) return null;
+        var out: [MAX_QUEUE_ITEMS]CompletedProduction = undefined;
+        const n = self.updateParallel(dt, &out);
+        if (n > 0) return out[0];
+        return null;
+    }
 
-        self.items[0].progress += dt / self.items[0].build_time;
-        self.building_idx = self.items[0].building_idx;
+    /// Advances the earliest queued item for EACH distinct building in parallel!
+    /// Returns the number of completed items written into `out`.
+    pub fn updateParallel(self: *ProductionQueue, dt: f32, out: []CompletedProduction) usize {
+        if (self.count == 0) return 0;
 
-        if (self.items[0].progress >= 1.0) {
-            const completed = CompletedProduction{
-                .unit_type = self.items[0].unit_type,
-                .building_idx = self.items[0].building_idx,
-            };
+        var seen_buildings: [MAX_QUEUE_ITEMS]usize = undefined;
+        var seen_count: usize = 0;
 
-            if (self.count > 1) {
-                var i: usize = 0;
-                while (i < self.count - 1) : (i += 1) {
-                    self.items[i] = self.items[i + 1];
+        for (0..self.count) |i| {
+            const b_idx = self.items[i].building_idx;
+            var already_seen = false;
+            for (seen_buildings[0..seen_count]) |sb| {
+                if (sb == b_idx) {
+                    already_seen = true;
+                    break;
                 }
             }
-            self.count -= 1;
-            self.building_idx = if (self.count > 0) self.items[0].building_idx else 0;
+            if (!already_seen) {
+                seen_buildings[seen_count] = b_idx;
+                seen_count += 1;
+                self.items[i].progress += dt / self.items[i].build_time;
+            }
+        }
 
-            return completed;
+        // Collect all items that reached 100% progress and compact the queue preserving order
+        var completed_count: usize = 0;
+        var write: usize = 0;
+        for (0..self.count) |read| {
+            if (self.items[read].progress >= 1.0 and completed_count < out.len) {
+                out[completed_count] = .{
+                    .unit_type = self.items[read].unit_type,
+                    .building_idx = self.items[read].building_idx,
+                };
+                completed_count += 1;
+            } else {
+                self.items[write] = self.items[read];
+                write += 1;
+            }
+        }
+        self.count = write;
+        self.building_idx = if (self.count > 0) self.items[0].building_idx else 0;
+        return completed_count;
+    }
+
+    pub fn getBuildingProgress(self: *const ProductionQueue, bld_idx: usize) ?f32 {
+        for (self.items[0..self.count]) |item| {
+            if (item.building_idx == bld_idx) return item.progress;
         }
         return null;
     }
@@ -319,14 +351,16 @@ pub const BuildingManager = struct {
     }
 };
 
-test "production queue preserves per-building indices and cancels cleanly" {
+test "production queue preserves per-building indices, trains in parallel, and cancels cleanly" {
     var q = ProductionQueue.init();
     try std.testing.expect(q.queueUnit(.Infantry, .USA, 1));
     try std.testing.expect(q.queueUnit(.Crusader, .USA, 2));
+    // After 5.0s, Infantry (4s) finishes AND Crusader (9s) has progressed > 50% simultaneously!
     const done1 = q.update(5.0);
     try std.testing.expect(done1 != null);
     try std.testing.expectEqual(@as(usize, 1), done1.?.building_idx);
     try std.testing.expectEqual(types.UnitType.Infantry, done1.?.unit_type);
+    try std.testing.expect(q.getBuildingProgress(2).? > 0.5);
     const refund = q.cancelForBuilding(2);
     try std.testing.expectEqual(@as(i32, 800), refund);
     try std.testing.expectEqual(@as(usize, 0), q.count);
