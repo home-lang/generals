@@ -98,6 +98,61 @@ extern fn macos_window_show_health_bars() bool;
 extern fn macos_window_show_minimap() bool;
 extern fn macos_window_should_select_all() bool;
 
+// Audio Engine (macOS AVFoundation)
+extern fn macos_audio_init() void;
+extern fn macos_audio_set_muted(muted: bool) void;
+extern fn macos_audio_is_muted() bool;
+extern fn macos_audio_play_wav(filename: [*:0]const u8, volume: f32, cooldown_slot: u32, min_interval_sec: f32) void;
+extern fn macos_audio_shutdown() void;
+
+const AudioCue = enum {
+    WeaponFire,
+    Explosion,
+    BuildingDestroyed,
+    UnitReady,
+    ConstructionComplete,
+    UnitLost,
+    BuildingLost,
+    UnitSelect,
+    UnitPromoted,
+    BaseUnderAttack,
+};
+
+fn playAudioCue(cue: AudioCue, faction: game.Faction) void {
+    switch (cue) {
+        .WeaponFire => macos_audio_play_wav("idiufire.wav", 0.22, 0, 0.09),
+        .Explosion => macos_audio_play_wav("santexpl.wav", 0.45, 1, 0.14),
+        .BuildingDestroyed => macos_audio_play_wav("gbuidiea.wav", 0.65, 2, 0.25),
+        .UnitReady => switch (faction) {
+            .USA => macos_audio_play_wav("euunitr.wav", 0.6, 3, 1.5),
+            .China => macos_audio_play_wav("ecunitr.wav", 0.6, 3, 1.5),
+            .GLA => macos_audio_play_wav("egunitr.wav", 0.6, 3, 1.5),
+        },
+        .ConstructionComplete => switch (faction) {
+            .USA => macos_audio_play_wav("euconst.wav", 0.65, 4, 1.5),
+            .China => macos_audio_play_wav("ecconst.wav", 0.65, 4, 1.5),
+            .GLA => macos_audio_play_wav("egconst.wav", 0.65, 4, 1.5),
+        },
+        .UnitLost => switch (faction) {
+            .USA => macos_audio_play_wav("euunitl.wav", 0.55, 5, 3.0),
+            .China => macos_audio_play_wav("ecunitl.wav", 0.55, 5, 3.0),
+            .GLA => macos_audio_play_wav("egunitl.wav", 0.55, 5, 3.0),
+        },
+        .BuildingLost => switch (faction) {
+            .USA => macos_audio_play_wav("eubuilo.wav", 0.65, 6, 3.0),
+            .China => macos_audio_play_wav("ecbuilo.wav", 0.65, 6, 3.0),
+            .GLA => macos_audio_play_wav("eubuilo.wav", 0.65, 6, 3.0),
+        },
+        .UnitSelect => macos_audio_play_wav("vconsela.wav", 0.35, 7, 0.45),
+        .UnitPromoted => switch (faction) {
+            .USA => macos_audio_play_wav("euunitp.wav", 0.65, 8, 2.0),
+            .China => macos_audio_play_wav("ecunitp.wav", 0.65, 8, 2.0),
+            .GLA => macos_audio_play_wav("egunitp.wav", 0.65, 8, 2.0),
+        },
+        .BaseUnderAttack => macos_audio_play_wav("ecbasun.wav", 0.65, 9, 5.0),
+    }
+}
+
 // Sprite Renderer
 const SpriteRenderer = extern struct {
     metal_device: ?*anyopaque,
@@ -857,6 +912,7 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                         state.addToSelection(i);
                     }
                     clicked_on_unit = true;
+                    playAudioCue(.UnitSelect, state.game_state.player_faction);
                     break;
                 }
             }
@@ -1081,6 +1137,7 @@ fn updateGame(state: *MainState, dt: f32) void {
         if (spawned.unit_type == .Worker) {
             _ = state.worker_manager.registerWorker(spawned.unit_idx);
         }
+        playAudioCue(.UnitReady, state.game_state.player_faction);
     }
 
     // Update AI production queues & AI controllers
@@ -1329,6 +1386,9 @@ fn updateConstruction(state: *MainState, dt: f32) void {
             _ = state.game_state.building_manager.addBuilding(
                 game.Building.create(site.x, site.y, site.building_type, site.faction),
             );
+            if (site.faction == state.game_state.player_faction) {
+                playAudioCue(.ConstructionComplete, site.faction);
+            }
         }
         state.construction_manager.removeSite(completed_idx);
     }
@@ -1374,15 +1434,28 @@ fn processCombat(state: *MainState, dt: f32) void {
         state.game_state.player_faction,
     );
 
-    // Handle combat events (visual FX + cleanup for destroyed buildings)
+    // Handle combat events (visual FX + audio cues + cleanup for destroyed buildings)
     for (state.combat_system.events[0..state.combat_system.event_count]) |ev| {
+        const visible = !state.fog_enabled or ev.faction == state.game_state.player_faction or state.fog_of_war.isVisible(ev.x, ev.y);
         switch (ev.kind) {
-            .WeaponFired => state.addMuzzleFlash(ev.x, ev.y),
+            .WeaponFired => {
+                state.addMuzzleFlash(ev.x, ev.y);
+                if (visible) playAudioCue(.WeaponFire, state.game_state.player_faction);
+            },
             .UnitHit => state.addExplosion(ev.x, ev.y, 10.0),
-            .UnitDestroyed => state.addExplosion(ev.x, ev.y, ev.radius),
+            .UnitDestroyed => {
+                state.addExplosion(ev.x, ev.y, ev.radius);
+                if (visible) playAudioCue(.Explosion, state.game_state.player_faction);
+                if (ev.faction == state.game_state.player_faction) {
+                    playAudioCue(.UnitLost, state.game_state.player_faction);
+                }
+            },
             .BuildingDestroyed => {
                 state.addExplosion(ev.x, ev.y, ev.radius);
-                // Clear selection if the selected building was destroyed
+                if (visible) playAudioCue(.BuildingDestroyed, state.game_state.player_faction);
+                if (ev.faction == state.game_state.player_faction) {
+                    playAudioCue(.BuildingLost, state.game_state.player_faction);
+                }
                 if (state.game_state.selected_building_index) |sel_idx| {
                     if (state.game_state.building_manager.getBuildingConst(sel_idx)) |b| {
                         if (!b.is_alive) {
@@ -1391,8 +1464,15 @@ fn processCombat(state: *MainState, dt: f32) void {
                     }
                 }
             },
-            .UnitPromoted => state.addExplosion(ev.x, ev.y, 20.0),
-            .BaseUnderAttack => {},
+            .UnitPromoted => {
+                state.addExplosion(ev.x, ev.y, 20.0);
+                if (ev.faction == state.game_state.player_faction) {
+                    playAudioCue(.UnitPromoted, state.game_state.player_faction);
+                }
+            },
+            .BaseUnderAttack => {
+                playAudioCue(.BaseUnderAttack, state.game_state.player_faction);
+            },
         }
     }
 
@@ -2483,6 +2563,10 @@ pub fn main() !void {
     }
     print("Renderer created successfully\n", .{});
 
+    // Initialize audio engine
+    macos_audio_init();
+    defer macos_audio_shutdown();
+
     // Initialize game state
     var state = MainState.init();
     print("Game state initialized (modular)\n", .{});
@@ -2525,6 +2609,9 @@ pub fn main() !void {
         }
         if (window.key_f_pressed) {
             macos_window_set_fog_of_war(!macos_window_show_fog_of_war());
+        }
+        if (window.key_m_pressed) {
+            macos_audio_set_muted(!macos_audio_is_muted());
         }
         if (window.key_plus_pressed) {
             const spd = macos_window_get_game_speed();

@@ -25,12 +25,17 @@ pub fn build(b: *std.Build) void {
         .file = b.path("src/platform/macos_sprite_renderer.m"),
         .flags = &[_][]const u8{"-fobjc-arc"},
     });
+    generals_mod.addCSourceFile(.{
+        .file = b.path("src/platform/macos_audio.m"),
+        .flags = &[_][]const u8{"-fobjc-arc"},
+    });
 
     // Link macOS frameworks
     generals_mod.linkFramework("Foundation", .{});
     generals_mod.linkFramework("AppKit", .{});
     generals_mod.linkFramework("Metal", .{});
     generals_mod.linkFramework("QuartzCore", .{});
+    generals_mod.linkFramework("AVFoundation", .{});
     generals_mod.linkSystemLibrary("objc", .{});
 
     const generals = b.addExecutable(.{
