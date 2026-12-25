@@ -58,6 +58,8 @@ typedef struct {
     bool key_i_pressed;
     bool key_plus_pressed;
     bool key_minus_pressed;
+    bool key_lbracket_pressed;
+    bool key_rbracket_pressed;
     bool key_enter_pressed;
     // Mouse button state
     bool mouse_left_down;
@@ -701,6 +703,8 @@ bool macos_window_poll_events(MacOSWindow *window) {
         window->key_i_pressed = false;
         window->key_plus_pressed = false;
         window->key_minus_pressed = false;
+        window->key_lbracket_pressed = false;
+        window->key_rbracket_pressed = false;
         window->key_enter_pressed = false;
         window->scroll_delta_x = 0.0f;
         window->scroll_delta_y = 0.0f;
@@ -783,6 +787,8 @@ bool macos_window_poll_events(MacOSWindow *window) {
                     if (keyCode == 34) window->key_i_pressed = true;       // I (Tactical Intel)
                     if (keyCode == 24 || keyCode == 69) window->key_plus_pressed = true;  // = / + / Numpad +
                     if (keyCode == 27 || keyCode == 78) window->key_minus_pressed = true; // - / Numpad -
+                    if (keyCode == 33) window->key_lbracket_pressed = true;               // [ (Volume Down)
+                    if (keyCode == 30) window->key_rbracket_pressed = true;               // ] (Volume Up)
                     if (keyCode == 36 || keyCode == 76) window->key_enter_pressed = true; // Return / Enter
                 }
             } else if (event.type == NSEventTypeKeyUp) {

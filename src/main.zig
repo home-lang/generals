@@ -64,6 +64,8 @@ const MacOSWindow = extern struct {
     key_i_pressed: bool,
     key_plus_pressed: bool,
     key_minus_pressed: bool,
+    key_lbracket_pressed: bool,
+    key_rbracket_pressed: bool,
     key_enter_pressed: bool,
     // Mouse button state
     mouse_left_down: bool,
@@ -108,6 +110,8 @@ extern fn macos_window_should_select_all() bool;
 extern fn macos_audio_init() void;
 extern fn macos_audio_set_muted(muted: bool) void;
 extern fn macos_audio_is_muted() bool;
+extern fn macos_audio_set_master_volume(vol: f32) void;
+extern fn macos_audio_get_master_volume() f32;
 extern fn macos_audio_play_wav(filename: [*:0]const u8, volume: f32, cooldown_slot: u32, min_interval_sec: f32) void;
 extern fn macos_audio_play_music(rel_path: [*:0]const u8, volume: f32, loop: bool) void;
 extern fn macos_audio_stop_music() void;
@@ -1620,6 +1624,9 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
         } else if (state.selected_unit_count > 0 or state.game_state.selected_building_index != null) {
             state.clearMultiSelection();
             state.game_state.clearSelection();
+        } else {
+            // Classic RTS muscle memory: Escape with nothing selected opens Pause menu!
+            macos_window_set_paused(true);
         }
     }
 
@@ -5141,6 +5148,17 @@ pub fn main() !void {
         if (window.key_m_pressed) {
             macos_audio_set_muted(!macos_audio_is_muted());
             state.notifyEva(if (macos_audio_is_muted()) "AUDIO MUTED" else "AUDIO ENABLED", false);
+        }
+        if (window.key_lbracket_pressed) {
+            const v = @max(0.0, macos_audio_get_master_volume() - 0.15);
+            macos_audio_set_master_volume(v);
+            state.notifyEva(if (v <= 0.01) "VOLUME: 0%" else if (v < 0.35) "VOLUME: LOW" else if (v < 0.7) "VOLUME: MEDIUM" else "VOLUME: HIGH", false);
+        }
+        if (window.key_rbracket_pressed) {
+            const v = @min(1.0, macos_audio_get_master_volume() + 0.15);
+            macos_audio_set_master_volume(v);
+            if (macos_audio_is_muted()) macos_audio_set_muted(false);
+            state.notifyEva(if (v >= 0.98) "VOLUME: 100%" else if (v >= 0.7) "VOLUME: HIGH" else "VOLUME: MEDIUM", false);
         }
         if (window.key_plus_pressed) {
             const spd = macos_window_get_game_speed();

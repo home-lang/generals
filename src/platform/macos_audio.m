@@ -14,6 +14,7 @@ static NSMutableDictionary<NSString *, NSData *> *g_soundCache = nil;
 static AVAudioPlayer *g_musicPlayer = nil;
 static NSString *g_currentMusic = nil;
 static float g_musicVolume = 0.25f;
+static float g_masterVolume = 1.0f;
 static NSTimeInterval g_lastPlayed[MAX_COOLDOWN_SLOTS] = {0};
 static BOOL g_audioMuted = NO;
 static BOOL g_audioInitialized = NO;
@@ -32,7 +33,14 @@ static void ensureAudioInit(void) {
         return;
     }
 
-    // Fallback: app bundle Resources/assets/audio
+    // Fallback 1: app bundle Resources/audio (used by macOS .app bundles)
+    NSString *resAudioPath = [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"audio"];
+    if (resAudioPath && [fm fileExistsAtPath:resAudioPath]) {
+        g_audioBaseDir = resAudioPath;
+        return;
+    }
+
+    // Fallback 2: app bundle Resources/assets/audio
     NSString *resPath = [[[NSBundle mainBundle] resourcePath] stringByAppendingPathComponent:@"assets/audio"];
     if (resPath && [fm fileExistsAtPath:resPath]) {
         g_audioBaseDir = resPath;
@@ -68,11 +76,24 @@ void macos_audio_set_muted(bool muted) {
             }
         } else {
             if (g_musicPlayer && !g_musicPlayer.isPlaying) {
-                g_musicPlayer.volume = g_musicVolume;
+                g_musicPlayer.volume = g_musicVolume * g_masterVolume;
                 [g_musicPlayer play];
             }
         }
     }
+}
+
+void macos_audio_set_master_volume(float vol) {
+    g_masterVolume = fmaxf(0.0f, fminf(1.0f, vol));
+    @autoreleasepool {
+        if (g_musicPlayer) {
+            g_musicPlayer.volume = g_musicVolume * g_masterVolume;
+        }
+    }
+}
+
+float macos_audio_get_master_volume(void) {
+    return g_masterVolume;
 }
 
 void macos_audio_play_music(const char *rel_path, float volume, bool loop) {
@@ -84,7 +105,7 @@ void macos_audio_play_music(const char *rel_path, float volume, bool loop) {
         NSString *rel = [NSString stringWithUTF8String:rel_path];
         if (g_currentMusic && [g_currentMusic isEqualToString:rel] && g_musicPlayer) {
             g_musicVolume = fmaxf(0.0f, fminf(1.0f, volume));
-            g_musicPlayer.volume = g_musicVolume;
+            g_musicPlayer.volume = g_musicVolume * g_masterVolume;
             if (!g_audioMuted && !g_musicPlayer.isPlaying) {
                 [g_musicPlayer play];
             }
@@ -107,7 +128,7 @@ void macos_audio_play_music(const char *rel_path, float volume, bool loop) {
         if (!player || error) return;
 
         g_musicVolume = fmaxf(0.0f, fminf(1.0f, volume));
-        player.volume = g_musicVolume;
+        player.volume = g_musicVolume * g_masterVolume;
         player.numberOfLoops = loop ? -1 : 0;
         [player prepareToPlay];
         g_musicPlayer = player;
@@ -176,7 +197,7 @@ void macos_audio_play_wav(const char *filename, float volume, uint32_t cooldown_
         AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithData:data error:&error];
         if (!player || error) return;
 
-        player.volume = fmaxf(0.0f, fminf(1.0f, volume));
+        player.volume = fmaxf(0.0f, fminf(1.0f, volume * g_masterVolume));
         if ([player play]) {
             [g_voices addObject:player];
         }
