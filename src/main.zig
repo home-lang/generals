@@ -37,13 +37,41 @@ const MacOSWindow = extern struct {
     // Modifier keys
     key_ctrl: bool,
     key_shift: bool,
+    key_alt: bool,
     // Number key pressed this frame
     number_key_pressed: i8,
+    // One-shot action keys
+    key_space_pressed: bool,
+    key_escape_pressed: bool,
+    key_tab_pressed: bool,
+    key_delete_pressed: bool,
+    key_p_pressed: bool,
+    key_f_pressed: bool,
+    key_m_pressed: bool,
+    key_h_pressed: bool,
+    key_g_pressed: bool,
+    key_x_pressed: bool,
+    key_r_pressed: bool,
+    key_q_pressed: bool,
+    key_e_pressed: bool,
+    key_z_pressed: bool,
+    key_c_pressed: bool,
+    key_plus_pressed: bool,
+    key_minus_pressed: bool,
+    key_enter_pressed: bool,
     // Mouse button state
     mouse_left_down: bool,
     mouse_right_down: bool,
+    mouse_middle_down: bool,
     mouse_left_clicked: bool,
     mouse_right_clicked: bool,
+    mouse_left_double_clicked: bool,
+    // Trackpad / wheel scroll deltas
+    scroll_delta_x: f32,
+    scroll_delta_y: f32,
+    // Live content view size
+    width: f32,
+    height: f32,
 };
 
 extern fn macos_window_create(title: [*:0]const u8, width: u32, height: u32, resizable: bool) MacOSWindow;
@@ -53,6 +81,7 @@ extern fn macos_window_get_mouse_position(window: *MacOSWindow, x: *f32, y: *f32
 extern fn macos_window_get_keyboard_state(window: *MacOSWindow, up: *bool, down: *bool, left: *bool, right: *bool, w: *bool, a: *bool, s: *bool, d: *bool) void;
 extern fn macos_window_get_mouse_button_state(window: *MacOSWindow, left_down: *bool, right_down: *bool, left_clicked: *bool, right_clicked: *bool) void;
 extern fn macos_window_get_modifier_state(window: *MacOSWindow, ctrl: *bool, shift: *bool, number_pressed: *i8) void;
+extern fn macos_window_get_size(window: *MacOSWindow, width: *f32, height: *f32) void;
 extern fn macos_window_destroy(window: *MacOSWindow) void;
 
 // Menu state functions
@@ -60,7 +89,14 @@ extern fn macos_window_should_new_game() bool;
 extern fn macos_window_should_restart() bool;
 extern fn macos_window_should_pause() bool;
 extern fn macos_window_is_paused() bool;
+extern fn macos_window_set_paused(paused: bool) void;
 extern fn macos_window_get_game_speed() f32;
+extern fn macos_window_set_game_speed(speed: f32) void;
+extern fn macos_window_show_fog_of_war() bool;
+extern fn macos_window_set_fog_of_war(enabled: bool) void;
+extern fn macos_window_show_health_bars() bool;
+extern fn macos_window_show_minimap() bool;
+extern fn macos_window_should_select_all() bool;
 
 // Sprite Renderer
 const SpriteRenderer = extern struct {
@@ -1864,8 +1900,40 @@ pub fn main() !void {
             state.reset();
         }
 
+        // Sync menu toggles
+        if (window.key_p_pressed) {
+            macos_window_set_paused(!macos_window_is_paused());
+        }
+        if (window.key_f_pressed) {
+            macos_window_set_fog_of_war(!macos_window_show_fog_of_war());
+        }
+        if (window.key_plus_pressed) {
+            const spd = macos_window_get_game_speed();
+            macos_window_set_game_speed(@min(4.0, spd * 2.0));
+        }
+        if (window.key_minus_pressed) {
+            const spd = macos_window_get_game_speed();
+            macos_window_set_game_speed(@max(0.5, spd * 0.5));
+        }
+        state.fog_enabled = macos_window_show_fog_of_war();
+
+        if (macos_window_should_select_all()) {
+            state.clearMultiSelection();
+            state.game_state.clearSelection();
+            for (state.game_state.unit_manager.getUnits(), 0..) |unit, i| {
+                if (unit.is_alive and unit.faction == state.game_state.player_faction and unit.unit_type != .Worker) {
+                    state.addToSelection(i);
+                }
+            }
+        }
+
+        const is_paused = macos_window_is_paused();
+        const game_speed = macos_window_get_game_speed();
+
         handleInput(&state, &window, dt);
-        updateGame(&state, dt);
+        if (!is_paused and !state.victory_checker.isGameOver()) {
+            updateGame(&state, dt * game_speed);
+        }
         renderGame(&renderer, &state);
 
         // Frame rate limiting

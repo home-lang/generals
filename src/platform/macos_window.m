@@ -9,7 +9,7 @@ typedef struct {
     void *ns_app;
     void *ns_window;
     bool should_close;
-    // Keyboard state
+    // Keyboard state (held)
     bool key_up;
     bool key_down;
     bool key_left;
@@ -32,13 +32,41 @@ typedef struct {
     // Modifier keys
     bool key_ctrl;
     bool key_shift;
+    bool key_alt;
     // Number key pressed this frame (for one-shot detection)
     int8_t number_key_pressed;  // -1 if none, 0-9 if pressed this frame
+    // One-shot action keys (reset each frame)
+    bool key_space_pressed;
+    bool key_escape_pressed;
+    bool key_tab_pressed;
+    bool key_delete_pressed;
+    bool key_p_pressed;
+    bool key_f_pressed;
+    bool key_m_pressed;
+    bool key_h_pressed;
+    bool key_g_pressed;
+    bool key_x_pressed;
+    bool key_r_pressed;
+    bool key_q_pressed;
+    bool key_e_pressed;
+    bool key_z_pressed;
+    bool key_c_pressed;
+    bool key_plus_pressed;
+    bool key_minus_pressed;
+    bool key_enter_pressed;
     // Mouse button state
     bool mouse_left_down;
     bool mouse_right_down;
-    bool mouse_left_clicked;   // True for one frame when clicked
-    bool mouse_right_clicked;  // True for one frame when clicked
+    bool mouse_middle_down;
+    bool mouse_left_clicked;        // True for one frame when clicked
+    bool mouse_right_clicked;       // True for one frame when clicked
+    bool mouse_left_double_clicked; // True for one frame on double click
+    // Trackpad / wheel scroll deltas for smooth panning
+    float scroll_delta_x;
+    float scroll_delta_y;
+    // Live content view size
+    float width;
+    float height;
 } MacOSWindow;
 
 // Custom view that accepts keyboard input and works with Metal layer
@@ -92,16 +120,19 @@ typedef struct {
 
 @end
 
-// Application delegate for menu actions
-@interface GameAppDelegate : NSObject <NSApplicationDelegate>
+// Application & window delegate for menu actions and clean shutdown
+@interface GameAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property (nonatomic, assign) BOOL shouldRestartGame;
 @property (nonatomic, assign) BOOL shouldNewGame;
 @property (nonatomic, assign) BOOL shouldPauseGame;
+@property (nonatomic, assign) BOOL shouldSelectAll;
+@property (nonatomic, assign) BOOL windowClosed;
 @property (nonatomic, assign) BOOL isPaused;
 @property (nonatomic, assign) float gameSpeed;  // 1.0 = normal, 0.5 = slow, 2.0 = fast
 @property (nonatomic, assign) BOOL showFogOfWar;
 @property (nonatomic, assign) BOOL showHealthBars;
 @property (nonatomic, assign) BOOL showMinimap;
+@property (nonatomic, strong) NSMenuItem *pauseMenuItem;
 @end
 
 @implementation GameAppDelegate
@@ -114,6 +145,8 @@ typedef struct {
         _showHealthBars = YES;
         _showMinimap = YES;
         _isPaused = NO;
+        _shouldSelectAll = NO;
+        _windowClosed = NO;
     }
     return self;
 }
@@ -122,86 +155,111 @@ typedef struct {
     // Already handled in macos_window_create
 }
 
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {
+    return YES;
+}
+
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    (void)sender;
+    self.windowClosed = YES;
+    return YES;
+}
+
+- (void)windowWillClose:(NSNotification *)notification {
+    (void)notification;
+    self.windowClosed = YES;
+}
+
 - (void)terminate:(id)sender {
-    [[NSApplication sharedApplication] terminate:nil];
+    (void)sender;
+    self.windowClosed = YES;
 }
 
 - (void)newGame:(id)sender {
+    (void)sender;
     self.shouldNewGame = YES;
-    NSLog(@"[Menu] New Game requested");
 }
 
 - (void)restartGame:(id)sender {
+    (void)sender;
     self.shouldRestartGame = YES;
-    NSLog(@"[Menu] Restart Game requested");
 }
 
 - (void)pauseGame:(id)sender {
+    (void)sender;
     self.isPaused = !self.isPaused;
     self.shouldPauseGame = YES;
-    NSLog(@"[Menu] Game %@", self.isPaused ? @"Paused" : @"Resumed");
+    if (self.pauseMenuItem) {
+        [self.pauseMenuItem setTitle:self.isPaused ? @"Resume" : @"Pause"];
+    }
 }
 
 - (void)setSpeedSlow:(id)sender {
+    (void)sender;
     self.gameSpeed = 0.5f;
-    NSLog(@"[Menu] Game speed: Slow (0.5x)");
 }
 
 - (void)setSpeedNormal:(id)sender {
+    (void)sender;
     self.gameSpeed = 1.0f;
-    NSLog(@"[Menu] Game speed: Normal (1.0x)");
 }
 
 - (void)setSpeedFast:(id)sender {
+    (void)sender;
     self.gameSpeed = 2.0f;
-    NSLog(@"[Menu] Game speed: Fast (2.0x)");
 }
 
 - (void)setSpeedVeryFast:(id)sender {
+    (void)sender;
     self.gameSpeed = 4.0f;
-    NSLog(@"[Menu] Game speed: Very Fast (4.0x)");
 }
 
 - (void)toggleFogOfWar:(id)sender {
+    (void)sender;
     self.showFogOfWar = !self.showFogOfWar;
-    NSLog(@"[Menu] Fog of War: %@", self.showFogOfWar ? @"ON" : @"OFF");
 }
 
 - (void)toggleHealthBars:(id)sender {
+    (void)sender;
     self.showHealthBars = !self.showHealthBars;
-    NSLog(@"[Menu] Health Bars: %@", self.showHealthBars ? @"ON" : @"OFF");
 }
 
 - (void)toggleMinimap:(id)sender {
+    (void)sender;
     self.showMinimap = !self.showMinimap;
-    NSLog(@"[Menu] Minimap: %@", self.showMinimap ? @"ON" : @"OFF");
 }
 
 - (void)selectAllUnits:(id)sender {
-    NSLog(@"[Menu] Select All Units");
-    // Will be handled by game loop
+    (void)sender;
+    self.shouldSelectAll = YES;
 }
 
 - (void)showControls:(id)sender {
+    (void)sender;
     NSAlert *alert = [[NSAlert alloc] init];
     [alert setMessageText:@"Controls"];
     [alert setInformativeText:
-        @"Movement:\n"
-        @"  WASD / Arrow Keys - Pan camera\n"
+        @"Camera:\n"
+        @"  WASD / Arrow Keys / Trackpad Scroll - Pan camera\n"
+        @"  Middle Mouse Drag / Minimap Click - Pan camera\n"
+        @"  Space / H - Center on Command Center\n"
         @"\n"
         @"Unit Control:\n"
-        @"  Left Click - Select unit\n"
+        @"  Left Click / Drag - Select / Box Select\n"
+        @"  Double Click - Select all of same unit type\n"
         @"  Shift+Click - Add to selection\n"
-        @"  Right Click - Move / Attack\n"
-        @"  Drag - Box select\n"
+        @"  Right Click - Move / Attack / Harvest / Rally\n"
+        @"  G + Click or Shift+Right Click - Attack-Move\n"
+        @"  X - Stop units | Tab - Cycle workers/buildings\n"
         @"\n"
-        @"Unit Groups:\n"
-        @"  Ctrl+1-9 - Assign group\n"
-        @"  1-9 - Select group\n"
+        @"Control Groups:\n"
+        @"  Ctrl+1-9 or Option+1-9 - Assign group\n"
+        @"  1-9 - Recall group\n"
         @"\n"
-        @"Buildings:\n"
-        @"  Click building - Select\n"
-        @"  Click unit icon - Train unit"];
+        @"Buildings & Game:\n"
+        @"  Q/E/Z/C - Quick-build/train slots 1-4\n"
+        @"  R - Repair selected building | Delete - Sell building\n"
+        @"  P - Pause | +/- Speed | F - Fog | M - Mute | Esc - Cancel"];
     [alert setAlertStyle:NSAlertStyleInformational];
     [alert addButtonWithTitle:@"OK"];
     [alert runModal];
@@ -306,6 +364,7 @@ static void setupMenuBar(NSApplication *app, GameAppDelegate *delegate) {
                                                        action:@selector(pauseGame:)
                                                 keyEquivalent:@"p"];
     [pauseItem setTarget:delegate];
+    delegate.pauseMenuItem = pauseItem;
     [gameMenu addItem:pauseItem];
 
     [gameMenu addItem:[NSMenuItem separatorItem]];
@@ -491,6 +550,8 @@ MacOSWindow macos_window_create(const char *title, uint32_t width, uint32_t heig
 
         // Prevent the window from being released when closed
         [window setReleasedWhenClosed:NO];
+        [window setDelegate:g_appDelegate];
+        [window setMinSize:NSMakeSize(800, 600)];
 
         // Set title
         [window setTitle:[NSString stringWithUTF8String:title]];
@@ -513,34 +574,12 @@ MacOSWindow macos_window_create(const char *title, uint32_t width, uint32_t heig
         NSLog(@"macos_window_create: Window created at frame: %@", NSStringFromRect([window frame]));
 
         MacOSWindow result;
+        memset(&result, 0, sizeof(result));
         result.ns_app = (__bridge_retained void *)app;
         result.ns_window = (__bridge_retained void *)window;
-        result.should_close = false;
-        result.key_up = false;
-        result.key_down = false;
-        result.key_left = false;
-        result.key_right = false;
-        result.key_w = false;
-        result.key_a = false;
-        result.key_s = false;
-        result.key_d = false;
-        result.key_1 = false;
-        result.key_2 = false;
-        result.key_3 = false;
-        result.key_4 = false;
-        result.key_5 = false;
-        result.key_6 = false;
-        result.key_7 = false;
-        result.key_8 = false;
-        result.key_9 = false;
-        result.key_0 = false;
-        result.key_ctrl = false;
-        result.key_shift = false;
         result.number_key_pressed = -1;
-        result.mouse_left_down = false;
-        result.mouse_right_down = false;
-        result.mouse_left_clicked = false;
-        result.mouse_right_clicked = false;
+        result.width = (float)width;
+        result.height = (float)height;
 
         return result;
     }
@@ -594,16 +633,50 @@ void macos_window_hide(MacOSWindow *window) {
 bool macos_window_poll_events(MacOSWindow *window) {
     @autoreleasepool {
         NSApplication *app = (__bridge NSApplication *)window->ns_app;
+        NSWindow *ns_window = (__bridge NSWindow *)window->ns_window;
 
-        // Reset click flags at the start of each frame
+        if (g_appDelegate && g_appDelegate.windowClosed) {
+            window->should_close = true;
+            return false;
+        }
+
+        if (ns_window) {
+            NSRect contentRect = [[ns_window contentView] frame];
+            window->width = (float)contentRect.size.width;
+            window->height = (float)contentRect.size.height;
+        }
+
+        // Reset one-shot flags at the start of each frame
         window->mouse_left_clicked = false;
         window->mouse_right_clicked = false;
+        window->mouse_left_double_clicked = false;
         window->number_key_pressed = -1;
+        window->key_space_pressed = false;
+        window->key_escape_pressed = false;
+        window->key_tab_pressed = false;
+        window->key_delete_pressed = false;
+        window->key_p_pressed = false;
+        window->key_f_pressed = false;
+        window->key_m_pressed = false;
+        window->key_h_pressed = false;
+        window->key_g_pressed = false;
+        window->key_x_pressed = false;
+        window->key_r_pressed = false;
+        window->key_q_pressed = false;
+        window->key_e_pressed = false;
+        window->key_z_pressed = false;
+        window->key_c_pressed = false;
+        window->key_plus_pressed = false;
+        window->key_minus_pressed = false;
+        window->key_enter_pressed = false;
+        window->scroll_delta_x = 0.0f;
+        window->scroll_delta_y = 0.0f;
 
         // Update modifier key state from current flags
         NSUInteger modFlags = [NSEvent modifierFlags];
         window->key_ctrl = (modFlags & NSEventModifierFlagControl) != 0;
         window->key_shift = (modFlags & NSEventModifierFlagShift) != 0;
+        window->key_alt = (modFlags & NSEventModifierFlagOption) != 0;
 
         while (true) {
             NSEvent *event = [app nextEventMatchingMask:NSEventMaskAny
@@ -617,12 +690,16 @@ bool macos_window_poll_events(MacOSWindow *window) {
 
             // Handle keyboard events
             if (event.type == NSEventTypeKeyDown) {
-                // Check for quit command
-                if ([event modifierFlags] & NSEventModifierFlagCommand) {
-                    if ([[event characters] isEqualToString:@"q"]) {
+                NSUInteger flags = [event modifierFlags];
+                bool hasCmd = (flags & NSEventModifierFlagCommand) != 0;
+                if (hasCmd) {
+                    if ([[event charactersIgnoringModifiers] isEqualToString:@"q"]) {
                         window->should_close = true;
                         return false;
                     }
+                    // Let menu bar handle Command shortcuts cleanly
+                    [app sendEvent:event];
+                    continue;
                 }
 
                 // Track arrow keys and WASD
@@ -636,17 +713,40 @@ bool macos_window_poll_events(MacOSWindow *window) {
                 if (keyCode == 1) window->key_s = true;         // S
                 if (keyCode == 2) window->key_d = true;         // D
 
-                // Number keys (top row: 18=1, 19=2, 20=3, 21=4, 23=5, 22=6, 26=7, 28=8, 25=9, 29=0)
-                if (keyCode == 18) { window->key_1 = true; window->number_key_pressed = 1; }
-                if (keyCode == 19) { window->key_2 = true; window->number_key_pressed = 2; }
-                if (keyCode == 20) { window->key_3 = true; window->number_key_pressed = 3; }
-                if (keyCode == 21) { window->key_4 = true; window->number_key_pressed = 4; }
-                if (keyCode == 23) { window->key_5 = true; window->number_key_pressed = 5; }
-                if (keyCode == 22) { window->key_6 = true; window->number_key_pressed = 6; }
-                if (keyCode == 26) { window->key_7 = true; window->number_key_pressed = 7; }
-                if (keyCode == 28) { window->key_8 = true; window->number_key_pressed = 8; }
-                if (keyCode == 25) { window->key_9 = true; window->number_key_pressed = 9; }
-                if (keyCode == 29) { window->key_0 = true; window->number_key_pressed = 0; }
+                // Ignore key repeat for one-shot action keys
+                if (![event isARepeat]) {
+                    // Number keys (top row: 18=1, 19=2, 20=3, 21=4, 23=5, 22=6, 26=7, 28=8, 25=9, 29=0)
+                    if (keyCode == 18) { window->key_1 = true; window->number_key_pressed = 1; }
+                    if (keyCode == 19) { window->key_2 = true; window->number_key_pressed = 2; }
+                    if (keyCode == 20) { window->key_3 = true; window->number_key_pressed = 3; }
+                    if (keyCode == 21) { window->key_4 = true; window->number_key_pressed = 4; }
+                    if (keyCode == 23) { window->key_5 = true; window->number_key_pressed = 5; }
+                    if (keyCode == 22) { window->key_6 = true; window->number_key_pressed = 6; }
+                    if (keyCode == 26) { window->key_7 = true; window->number_key_pressed = 7; }
+                    if (keyCode == 28) { window->key_8 = true; window->number_key_pressed = 8; }
+                    if (keyCode == 25) { window->key_9 = true; window->number_key_pressed = 9; }
+                    if (keyCode == 29) { window->key_0 = true; window->number_key_pressed = 0; }
+
+                    // RTS action keys (macOS virtual key codes)
+                    if (keyCode == 49) window->key_space_pressed = true;   // Space
+                    if (keyCode == 53) window->key_escape_pressed = true;  // Escape
+                    if (keyCode == 48) window->key_tab_pressed = true;     // Tab
+                    if (keyCode == 51 || keyCode == 117) window->key_delete_pressed = true; // Backspace / Forward Delete
+                    if (keyCode == 35) window->key_p_pressed = true;       // P
+                    if (keyCode == 3)  window->key_f_pressed = true;       // F
+                    if (keyCode == 46) window->key_m_pressed = true;       // M
+                    if (keyCode == 4)  window->key_h_pressed = true;       // H
+                    if (keyCode == 5)  window->key_g_pressed = true;       // G
+                    if (keyCode == 7)  window->key_x_pressed = true;       // X
+                    if (keyCode == 15) window->key_r_pressed = true;       // R
+                    if (keyCode == 12) window->key_q_pressed = true;       // Q
+                    if (keyCode == 14) window->key_e_pressed = true;       // E
+                    if (keyCode == 6)  window->key_z_pressed = true;       // Z
+                    if (keyCode == 8)  window->key_c_pressed = true;       // C
+                    if (keyCode == 24 || keyCode == 69) window->key_plus_pressed = true;  // = / + / Numpad +
+                    if (keyCode == 27 || keyCode == 78) window->key_minus_pressed = true; // - / Numpad -
+                    if (keyCode == 36 || keyCode == 76) window->key_enter_pressed = true; // Return / Enter
+                }
             } else if (event.type == NSEventTypeKeyUp) {
                 // Release keys
                 unsigned short keyCode = [event keyCode];
@@ -671,18 +771,42 @@ bool macos_window_poll_events(MacOSWindow *window) {
                 if (keyCode == 25) window->key_9 = false;
                 if (keyCode == 29) window->key_0 = false;
             } else if (event.type == NSEventTypeLeftMouseDown) {
-                window->mouse_left_down = true;
-                window->mouse_left_clicked = true;
+                // Only count clicks inside content view (not titlebar / resize handles)
+                NSPoint pt = [event locationInWindow];
+                NSRect contentRect = ns_window ? [[ns_window contentView] frame] : NSZeroRect;
+                if (NSPointInRect(pt, contentRect)) {
+                    window->mouse_left_down = true;
+                    window->mouse_left_clicked = true;
+                    if ([event clickCount] >= 2) {
+                        window->mouse_left_double_clicked = true;
+                    }
+                }
             } else if (event.type == NSEventTypeLeftMouseUp) {
                 window->mouse_left_down = false;
             } else if (event.type == NSEventTypeRightMouseDown) {
-                window->mouse_right_down = true;
-                window->mouse_right_clicked = true;
+                NSPoint pt = [event locationInWindow];
+                NSRect contentRect = ns_window ? [[ns_window contentView] frame] : NSZeroRect;
+                if (NSPointInRect(pt, contentRect)) {
+                    window->mouse_right_down = true;
+                    window->mouse_right_clicked = true;
+                }
             } else if (event.type == NSEventTypeRightMouseUp) {
                 window->mouse_right_down = false;
+            } else if (event.type == NSEventTypeOtherMouseDown) {
+                window->mouse_middle_down = true;
+            } else if (event.type == NSEventTypeOtherMouseUp) {
+                window->mouse_middle_down = false;
+            } else if (event.type == NSEventTypeScrollWheel) {
+                window->scroll_delta_x += (float)[event scrollingDeltaX];
+                window->scroll_delta_y += (float)[event scrollingDeltaY];
             }
 
             [app sendEvent:event];
+        }
+
+        if (g_appDelegate && g_appDelegate.windowClosed) {
+            window->should_close = true;
+            return false;
         }
 
         return !window->should_close;
@@ -810,10 +934,70 @@ bool macos_window_is_paused(void) {
     return false;
 }
 
+void macos_window_set_paused(bool paused) {
+    if (g_appDelegate) {
+        g_appDelegate.isPaused = paused ? YES : NO;
+        if (g_appDelegate.pauseMenuItem) {
+            [g_appDelegate.pauseMenuItem setTitle:paused ? @"Resume" : @"Pause"];
+        }
+    }
+}
+
 // Get game speed multiplier
 float macos_window_get_game_speed(void) {
     if (g_appDelegate) {
         return g_appDelegate.gameSpeed;
     }
     return 1.0f;
+}
+
+void macos_window_set_game_speed(float speed) {
+    if (g_appDelegate) {
+        g_appDelegate.gameSpeed = speed;
+    }
+}
+
+bool macos_window_show_fog_of_war(void) {
+    if (g_appDelegate) {
+        return g_appDelegate.showFogOfWar;
+    }
+    return true;
+}
+
+void macos_window_set_fog_of_war(bool enabled) {
+    if (g_appDelegate) {
+        g_appDelegate.showFogOfWar = enabled ? YES : NO;
+    }
+}
+
+bool macos_window_show_health_bars(void) {
+    if (g_appDelegate) {
+        return g_appDelegate.showHealthBars;
+    }
+    return true;
+}
+
+bool macos_window_show_minimap(void) {
+    if (g_appDelegate) {
+        return g_appDelegate.showMinimap;
+    }
+    return true;
+}
+
+bool macos_window_should_select_all(void) {
+    if (g_appDelegate && g_appDelegate.shouldSelectAll) {
+        g_appDelegate.shouldSelectAll = NO;
+        return true;
+    }
+    return false;
+}
+
+void macos_window_get_size(MacOSWindow *window, float *width, float *height) {
+    if (window) {
+        *width = window->width > 0 ? window->width : 1280.0f;
+        *height = window->height > 0 ? window->height : 720.0f;
+    } else {
+        *width = 1280.0f;
+        *height = 720.0f;
+    }
 }
