@@ -6,6 +6,7 @@ const buildings = @import("buildings.zig");
 const pathing = @import("pathing.zig");
 const maps = @import("maps.zig");
 const resources = @import("resources.zig");
+const crates = @import("crates.zig");
 
 pub const AIState = enum {
     Idle,
@@ -24,6 +25,7 @@ pub const AIController = struct {
     attack_interval: f32,
     income_timer: f32,
     oil_timer: f32,
+    crate_timer: f32,
     max_army: usize,
     build_step: u32,
     wave_count: u32,
@@ -50,6 +52,7 @@ pub const AIController = struct {
                 .attack_interval = 75.0,
                 .income_timer = 0,
                 .oil_timer = 32.0,
+                .crate_timer = 16.0,
                 .max_army = 6,
                 .build_step = 0,
                 .wave_count = 0,
@@ -70,6 +73,7 @@ pub const AIController = struct {
                 .attack_interval = 50.0,
                 .income_timer = 0,
                 .oil_timer = 22.0,
+                .crate_timer = 10.0,
                 .max_army = 10,
                 .build_step = 0,
                 .wave_count = 0,
@@ -90,6 +94,7 @@ pub const AIController = struct {
                 .attack_interval = 35.0,
                 .income_timer = 0,
                 .oil_timer = 15.0,
+                .crate_timer = 7.0,
                 .max_army = 15,
                 .build_step = 0,
                 .wave_count = 0,
@@ -138,11 +143,28 @@ pub const AIController = struct {
         nav_grid: ?*const pathing.NavGrid,
         derrick_manager: ?*const resources.OilDerrickManager,
     ) bool {
+        return self.updateWithWorld(dt, map_type, unit_manager, building_manager, production_queue, ai_money, nav_grid, derrick_manager, null);
+    }
+
+    /// Full world-aware tactical AI step (includes battlefield crate hunting, counter-production, flanking & wounded retreat).
+    pub fn updateWithWorld(
+        self: *AIController,
+        dt: f32,
+        map_type: types.MapType,
+        unit_manager: *units.UnitManager,
+        building_manager: *buildings.BuildingManager,
+        production_queue: *buildings.ProductionQueue,
+        ai_money: *i32,
+        nav_grid: ?*const pathing.NavGrid,
+        derrick_manager: ?*const resources.OilDerrickManager,
+        crate_manager: ?*const crates.CrateManager,
+    ) bool {
         var built_structure = false;
         self.think_timer += dt;
         self.attack_timer += dt;
         self.income_timer += dt;
         self.oil_timer -= dt;
+        self.crate_timer -= dt;
 
         // Passive supply trickle scaled by difficulty
         if (self.income_timer >= 2.0) {
@@ -161,6 +183,9 @@ pub const AIController = struct {
                 built_structure = true;
             }
             self.think(unit_manager, building_manager, production_queue, ai_money);
+            if (self.difficulty == .Hard) {
+                self.retreatWoundedHeavies(unit_manager, building_manager, nav_grid);
+            }
         }
 
         if (self.oil_timer <= 0) {
@@ -171,6 +196,17 @@ pub const AIController = struct {
             };
             if (derrick_manager) |dm| {
                 self.contestOilDerricks(unit_manager, building_manager, nav_grid, dm);
+            }
+        }
+
+        if (self.crate_timer <= 0) {
+            self.crate_timer = switch (self.difficulty) {
+                .Easy => 18.0,
+                .Normal => 11.0,
+                .Hard => 7.0,
+            };
+            if (crate_manager) |cm| {
+                self.huntNearbyCrates(unit_manager, nav_grid, cm);
             }
         }
 
@@ -409,13 +445,55 @@ pub const AIController = struct {
         if (combat_count >= self.max_army) return;
 
         // Mixed unit composition cycling through infantry, light vehicles, main tanks, and heavy/air
+        // Normal & Hard AI dynamically counter enemy aircraft, heavy armor, or infantry swarms!
         const slot = self.build_step % 4;
         self.build_step += 1;
+
+        var enemy_air: usize = 0;
+        var enemy_heavy: usize = 0;
+        var enemy_inf: usize = 0;
+        if (self.difficulty != .Easy) {
+            const pf = self.preferred_target_faction orelse self.faction;
+            for (unit_manager.units[0..unit_manager.count]) |u| {
+                if (!u.is_alive or !types.areEnemies(u.faction, self.faction, pf, self.allied_mode)) continue;
+                if (u.is_aircraft) {
+                    enemy_air += 1;
+                } else if (u.unit_type == .Paladin or u.unit_type == .Overlord) {
+                    enemy_heavy += 1;
+                } else if (u.unit_type == .Infantry) {
+                    enemy_inf += 1;
+                }
+            }
+        }
 
         var chosen_unit: types.UnitType = .Infantry;
         var producer_idx: ?usize = null;
 
-        if (slot == 0 and barracks_idx != null) {
+        if (factory_idx != null and enemy_air >= 2 and (slot == 1 or slot == 3)) {
+            // Dynamic Anti-Air counter!
+            producer_idx = factory_idx;
+            chosen_unit = switch (self.faction) {
+                .USA => .Humvee,
+                .China => .QuadCannon,
+                .GLA => .QuadCannon,
+            };
+        } else if (factory_idx != null and enemy_heavy >= 2 and slot == 2) {
+            // Dynamic Anti-Heavy Armor counter!
+            producer_idx = factory_idx;
+            chosen_unit = switch (self.faction) {
+                .USA => .Paladin,
+                .China => .Overlord,
+                .GLA => .Scorpion,
+            };
+        } else if (factory_idx != null and enemy_inf >= 5 and slot == 1) {
+            // Dynamic Anti-Infantry counter!
+            producer_idx = factory_idx;
+            chosen_unit = switch (self.faction) {
+                .USA => .Humvee,
+                .China => .QuadCannon,
+                .GLA => .Technical,
+            };
+        } else if (slot == 0 and barracks_idx != null) {
             chosen_unit = .Infantry;
             producer_idx = barracks_idx;
         } else if (factory_idx) |f_idx| {
@@ -552,6 +630,27 @@ pub const AIController = struct {
         self.last_attack_target_y = target_y;
         self.state = .Attacking;
 
+        // Hard AI wave 2+ locates an enemy economy structure (SupplyCenter / PowerPlant) for fast flank raiders!
+        var flank_x: f32 = target_x;
+        var flank_y: f32 = target_y;
+        var has_flank_target = false;
+        if (self.difficulty == .Hard and self.wave_count >= 2) {
+            var best_econ_d: f32 = 1e9;
+            for (building_manager.buildings[0..building_manager.count]) |b| {
+                if (!b.is_alive or !types.areEnemies(b.faction, self.faction, pf, self.allied_mode)) continue;
+                if (b.building_type != .SupplyCenter and b.building_type != .PowerPlant) continue;
+                const dx = b.centerX() - target_x;
+                const dy = b.centerY() - target_y;
+                const d_from_cc = dx * dx + dy * dy;
+                if (d_from_cc > 3600.0 and d_from_cc < best_econ_d) {
+                    best_econ_d = d_from_cc;
+                    flank_x = b.centerX();
+                    flank_y = b.centerY();
+                    has_flank_target = true;
+                }
+            }
+        }
+
         // Count available combat units (never send workers!)
         var combat_units: usize = 0;
         for (unit_manager.units[0..unit_manager.count]) |u| {
@@ -570,14 +669,78 @@ pub const AIController = struct {
                 skipped += 1;
                 continue;
             }
+            const is_fast_raider = unit.unit_type == .Humvee or unit.unit_type == .Technical or unit.unit_type == .Scorpion or unit.unit_type == .Comanche;
+            const dest_x = if (has_flank_target and is_fast_raider) flank_x else target_x;
+            const dest_y = if (has_flank_target and is_fast_raider) flank_y else target_y;
             const spread_x = @as(f32, @floatFromInt(@mod(@as(i32, @intCast(sent_count)), 4))) * 34.0 - 50.0;
             const spread_y = @as(f32, @floatFromInt(sent_count / 4)) * 34.0 - 20.0;
             if (nav_grid) |grid| {
-                unit.moveToPath(grid, target_x + spread_x, target_y + spread_y, true);
+                unit.moveToPath(grid, dest_x + spread_x, dest_y + spread_y, true);
             } else {
-                unit.attackMoveTo(target_x + spread_x, target_y + spread_y);
+                unit.attackMoveTo(dest_x + spread_x, dest_y + spread_y);
             }
             sent_count += 1;
+        }
+    }
+
+    fn huntNearbyCrates(
+        self: *AIController,
+        unit_manager: *units.UnitManager,
+        nav_grid: ?*const pathing.NavGrid,
+        crate_manager: *const crates.CrateManager,
+    ) void {
+        const hunt_radius_sq: f32 = 520.0 * 520.0;
+        for (crate_manager.crates[0..crate_manager.count]) |c| {
+            if (!c.is_active) continue;
+            var best_u: ?usize = null;
+            var best_d2: f32 = hunt_radius_sq;
+            for (unit_manager.units[0..unit_manager.count], 0..) |u, idx| {
+                if (!u.is_alive or u.faction != self.faction or u.unit_type == .Worker or u.is_aircraft) continue;
+                if (!u.isIdle()) continue;
+                const dx = u.x - c.x;
+                const dy = u.y - c.y;
+                const d2 = dx * dx + dy * dy;
+                if (d2 < best_d2) {
+                    best_d2 = d2;
+                    best_u = idx;
+                }
+            }
+            if (best_u) |u_idx| {
+                const u = &unit_manager.units[u_idx];
+                if (nav_grid) |grid| {
+                    u.moveToPath(grid, c.x, c.y, true);
+                } else {
+                    u.attackMoveTo(c.x, c.y);
+                }
+                return; // Dispatch one collector per crate-check tick
+            }
+        }
+    }
+
+    fn retreatWoundedHeavies(
+        self: *AIController,
+        unit_manager: *units.UnitManager,
+        building_manager: *const buildings.BuildingManager,
+        nav_grid: ?*const pathing.NavGrid,
+    ) void {
+        const base = self.getBaseCenter(building_manager);
+        for (unit_manager.units[0..unit_manager.count]) |*u| {
+            if (!u.is_alive or u.faction != self.faction) continue;
+            const is_heavy = u.unit_type == .Paladin or u.unit_type == .Overlord or u.unit_type == .Crusader or u.unit_type == .Battlemaster;
+            if (!is_heavy) continue;
+            if (u.health >= u.max_health * 0.28) continue;
+            const dx = u.x - base.x;
+            const dy = u.y - base.y;
+            if (dx * dx + dy * dy <= 260.0 * 260.0) continue;
+            // Already retreating toward base?
+            const tdx = u.target_x - base.x;
+            const tdy = u.target_y - base.y;
+            if (tdx * tdx + tdy * tdy <= 140.0 * 140.0) continue;
+            if (nav_grid) |grid| {
+                u.moveToPath(grid, base.x, base.y, false);
+            } else {
+                u.moveTo(base.x, base.y);
+            }
         }
     }
 
@@ -765,4 +928,40 @@ test "Hard AI researches Armor and Weapon upgrades when surplus credits allow" {
     ai.update(2.0, &um, &bm, &pq, &money);
     try std.testing.expect(ai.weapon_upgraded);
     try std.testing.expectApproxEqAbs(orig_dmg * 1.25, um.units[tank_idx].damage, 0.5);
+}
+
+test "AI dynamically counters enemy air, hunts nearby crates, and retreats wounded heavies" {
+    var ai = AIController.initWithDifficulty(.China, .Hard);
+    var um = units.UnitManager.init();
+    var bm = buildings.BuildingManager.init();
+    var pq = buildings.ProductionQueue.init();
+    var cm = crates.CrateManager.init();
+    var money: i32 = 1600;
+
+    _ = bm.addBuilding(buildings.Building.create(1500, 1000, .CommandCenter, .China));
+    _ = bm.addBuilding(buildings.Building.create(1400, 1000, .PowerPlant, .China));
+    _ = bm.addBuilding(buildings.Building.create(1400, 900, .SupplyCenter, .China));
+    _ = bm.addBuilding(buildings.Building.create(1300, 1000, .Barracks, .China));
+    _ = bm.addBuilding(buildings.Building.create(1500, 880, .WarFactory, .China));
+    _ = um.addUnit(units.Unit.create(1460, 1040, .China, .Worker));
+
+    // Enemy USA deploys 2 Comanche helicopters -> China AI must counter with QuadCannon!
+    _ = um.addUnit(units.Unit.create(400, 400, .USA, .Comanche));
+    _ = um.addUnit(units.Unit.create(440, 400, .USA, .Comanche));
+    ai.build_step = 1; // Anti-air counter slot
+
+    // Idle China tank near a Cash crate & critically wounded Overlord far from base
+    const hunter_idx = um.addUnit(units.Unit.create(900, 700, .China, .Battlemaster)).?;
+    const wounded_idx = um.addUnit(units.Unit.create(600, 500, .China, .Overlord)).?;
+    um.units[wounded_idx].health = um.units[wounded_idx].max_health * 0.2;
+    _ = cm.spawnCrate(1020, 700, .Cash);
+    ai.crate_timer = 0.0;
+
+    _ = ai.updateWithWorld(2.0, .DesertFury, &um, &bm, &pq, &money, null, null, &cm);
+    try std.testing.expect(pq.count >= 1);
+    try std.testing.expectEqual(types.UnitType.QuadCannon, pq.items[0].unit_type);
+    // Idle hunter dispatched to crate!
+    try std.testing.expectApproxEqAbs(@as(f32, 1020.0), um.units[hunter_idx].attack_move_x, 1.0);
+    // Wounded Overlord ordered back toward China base center (~1548, 1042)!
+    try std.testing.expect(um.units[wounded_idx].target_x > 1450.0);
 }

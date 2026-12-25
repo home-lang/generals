@@ -2522,7 +2522,7 @@ fn updateGame(state: *MainState, dt: f32) void {
     var ai_built_any = false;
     const ai_n: usize = @min(2, state.active_enemy_count);
     for (0..ai_n) |i| {
-        if (state.ai_enemies[i].updateWithContext(
+        if (state.ai_enemies[i].updateWithWorld(
             dt,
             state.current_map,
             &state.game_state.unit_manager,
@@ -2531,6 +2531,7 @@ fn updateGame(state: *MainState, dt: f32) void {
             &state.ai_money[i],
             &state.nav_grid,
             &state.derrick_manager,
+            &state.crate_manager,
         )) {
             ai_built_any = true;
         }
