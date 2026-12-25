@@ -11,9 +11,11 @@ pub const GameState = struct {
     game_mode: types.GameMode,
     player_faction: types.Faction,
 
-    // Resources
+    // Resources & Tech Upgrades
     player_money: i32,
     player_power: i32,
+    armor_upgraded: bool,
+    weapon_upgraded: bool,
 
     // Managers
     unit_manager: units.UnitManager,
@@ -38,6 +40,8 @@ pub const GameState = struct {
             .player_faction = .USA,
             .player_money = 5000,
             .player_power = 100,
+            .armor_upgraded = false,
+            .weapon_upgraded = false,
             .unit_manager = units.UnitManager.init(),
             .building_manager = buildings.BuildingManager.init(),
             .production_queue = buildings.ProductionQueue.init(),
@@ -61,6 +65,8 @@ pub const GameState = struct {
         self.camera_y = 0;
         self.player_money = 5000;
         self.player_power = 0;
+        self.armor_upgraded = false;
+        self.weapon_upgraded = false;
 
         // Reset managers
         self.unit_manager = units.UnitManager.init();
@@ -196,6 +202,33 @@ pub const GameState = struct {
         return false;
     }
 
+    pub fn purchaseArmorUpgrade(self: *GameState) bool {
+        if (self.armor_upgraded or self.player_money < types.ARMOR_UPGRADE_COST) return false;
+        self.player_money -= types.ARMOR_UPGRADE_COST;
+        self.armor_upgraded = true;
+        for (self.unit_manager.getUnits()) |*u| {
+            if (u.is_alive and u.faction == self.player_faction) {
+                const bonus = u.max_health * 0.25;
+                u.max_health += bonus;
+                u.health += bonus;
+            }
+        }
+        return true;
+    }
+
+    pub fn purchaseWeaponUpgrade(self: *GameState) bool {
+        if (self.weapon_upgraded or self.player_money < types.WEAPON_UPGRADE_COST) return false;
+        self.player_money -= types.WEAPON_UPGRADE_COST;
+        self.weapon_upgraded = true;
+        for (self.unit_manager.getUnits()) |*u| {
+            if (u.is_alive and u.faction == self.player_faction and u.damage > 0) {
+                u.base_damage *= 1.25;
+                u.damage *= 1.25;
+            }
+        }
+        return true;
+    }
+
     pub fn updateProduction(self: *GameState, dt: f32) ?struct { unit_idx: usize, unit_type: types.UnitType } {
         // Low power halves production speed for USA/China (authentic C&C Generals!)
         const pwr = self.building_manager.calculatePower(self.player_faction);
@@ -207,6 +240,14 @@ pub const GameState = struct {
                 if (!building.is_alive) return null;
                 const spawn = building.getSpawnPoint();
                 var new_unit = units.Unit.create(spawn.x, spawn.y, self.player_faction, completed.unit_type);
+                if (self.armor_upgraded) {
+                    new_unit.max_health *= 1.25;
+                    new_unit.health = new_unit.max_health;
+                }
+                if (self.weapon_upgraded and new_unit.damage > 0) {
+                    new_unit.base_damage *= 1.25;
+                    new_unit.damage *= 1.25;
+                }
                 if (building.has_rally and completed.unit_type != .Worker) {
                     new_unit.attackMoveTo(building.rally_x, building.rally_y);
                 }
@@ -218,3 +259,16 @@ pub const GameState = struct {
         return null;
     }
 };
+
+test "tech upgrades boost existing and newly trained units" {
+    var gs = GameState.init();
+    gs.startSkirmishWithFaction(.USA);
+    const before_hp = gs.unit_manager.units[0].max_health;
+    const before_dmg = gs.unit_manager.units[0].damage;
+
+    try std.testing.expect(gs.purchaseArmorUpgrade());
+    try std.testing.expect(!gs.purchaseArmorUpgrade()); // Cannot buy twice
+    try std.testing.expect(gs.purchaseWeaponUpgrade());
+    try std.testing.expectApproxEqAbs(before_hp * 1.25, gs.unit_manager.units[0].max_health, 0.1);
+    try std.testing.expectApproxEqAbs(before_dmg * 1.25, gs.unit_manager.units[0].damage, 0.1);
+}

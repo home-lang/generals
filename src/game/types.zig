@@ -19,6 +19,23 @@ pub const Difficulty = enum {
     }
 };
 
+pub const MapType = enum {
+    DesertFury,
+    TwinRivers,
+    UrbanFortress,
+
+    pub fn label(self: MapType) []const u8 {
+        return switch (self) {
+            .DesertFury => "DESERT FURY",
+            .TwinRivers => "TWIN RIVERS",
+            .UrbanFortress => "URBAN FORTRESS",
+        };
+    }
+};
+
+pub const ARMOR_UPGRADE_COST: i32 = 1000;
+pub const WEAPON_UPGRADE_COST: i32 = 1200;
+
 pub const Faction = enum {
     USA,
     China,

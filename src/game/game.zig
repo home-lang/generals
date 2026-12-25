@@ -18,6 +18,7 @@ pub const crates = @import("crates.zig");
 pub const WORLD_WIDTH = types.WORLD_WIDTH;
 pub const WORLD_HEIGHT = types.WORLD_HEIGHT;
 pub const Difficulty = types.Difficulty;
+pub const MapType = types.MapType;
 pub const Faction = types.Faction;
 pub const UnitType = types.UnitType;
 pub const BuildingType = types.BuildingType;
@@ -74,6 +75,43 @@ pub const PowerKind = powers.PowerKind;
 
 pub const CrateManager = crates.CrateManager;
 pub const CrateKind = crates.CrateKind;
+
+test "end-to-end skirmish simulation stays bounded and free of NaNs" {
+    const std = @import("std");
+    var gs = GameState.init();
+    gs.startSkirmishWithFaction(.USA);
+    var cs = CombatSystem.init();
+    var vc = VictoryChecker.init();
+    var cm = CrateManager.init();
+    var ai0 = AIController.initWithDifficulty(.China, .Hard);
+    var ai1 = AIController.initWithDifficulty(.GLA, .Hard);
+    var pq0 = ProductionQueue.init();
+    var pq1 = ProductionQueue.init();
+    var m = [2]i32{ 3000, 3000 };
+
+    // Order USA units to attack-move into center
+    for (gs.unit_manager.getUnits()) |*u| {
+        if (u.faction == .USA) u.attackMoveTo(1000, 700);
+    }
+
+    // Run 600 simulation ticks (60 seconds at 0.1s)
+    var tick: usize = 0;
+    while (tick < 600) : (tick += 1) {
+        for (gs.unit_manager.getUnits()) |*u| u.update(0.1);
+        gs.unit_manager.resolveSeparation(0.1);
+        cs.step(&gs.unit_manager, &gs.building_manager, 0.1, .USA);
+        ai0.update(0.1, &gs.unit_manager, &gs.building_manager, &pq0, &m[0]);
+        ai1.update(0.1, &gs.unit_manager, &gs.building_manager, &pq1, &m[1]);
+        _ = cm.update(0.1, &gs.unit_manager, .USA, &gs.player_money, .{ .China, .GLA }, &m);
+        vc.update(0.1, &gs.building_manager, &gs.unit_manager, .USA);
+    }
+
+    for (gs.unit_manager.getUnits()) |u| {
+        try std.testing.expect(!std.math.isNan(u.x) and !std.math.isNan(u.y));
+        try std.testing.expect(u.x >= 0 and u.x <= WORLD_WIDTH);
+        try std.testing.expect(u.y >= 0 and u.y <= WORLD_HEIGHT);
+    }
+}
 
 test {
     _ = types;

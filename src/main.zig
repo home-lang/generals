@@ -363,6 +363,8 @@ const MainState = struct {
     in_main_menu: bool,
     menu_faction: game.Faction,
     menu_difficulty: game.Difficulty,
+    menu_map: game.MapType,
+    current_map: game.MapType,
     match_time: f32,
     units_trained: u32,
     enemies_destroyed: u32,
@@ -445,6 +447,8 @@ const MainState = struct {
             .in_main_menu = true,
             .menu_faction = .USA,
             .menu_difficulty = .Normal,
+            .menu_map = .DesertFury,
+            .current_map = .DesertFury,
             .match_time = 0,
             .units_trained = 0,
             .enemies_destroyed = 0,
@@ -494,6 +498,7 @@ const MainState = struct {
 
     pub fn setupMatch(self: *MainState, faction: game.Faction, difficulty: game.Difficulty) void {
         self.difficulty = difficulty;
+        self.current_map = self.menu_map;
         self.game_state = game.GameState.init();
         self.game_state.startSkirmishWithFaction(faction);
 
@@ -988,10 +993,10 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
             // 3 Difficulty pills: EASY, NORMAL, HARD
             const diffs = [_]game.Difficulty{ .Easy, .Normal, .Hard };
             const pill_w: f32 = 140;
-            const pill_h: f32 = 40;
+            const pill_h: f32 = 34;
             const pill_gap: f32 = 18;
             const d_start_x = cx - (pill_w * 3 + pill_gap * 2) * 0.5;
-            const pill_y = cy + 45;
+            const pill_y = cy + 32;
             for (diffs, 0..) |diff, i| {
                 const bx = d_start_x + @as(f32, @floatFromInt(i)) * (pill_w + pill_gap);
                 if (mouse_x >= bx and mouse_x <= bx + pill_w and mouse_y >= pill_y and mouse_y <= pill_y + pill_h) {
@@ -999,11 +1004,25 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                     playAudioCue(.UnitSelect, state.menu_faction);
                 }
             }
+            // 3 Map selector pills: DESERT FURY, TWIN RIVERS, URBAN FORTRESS
+            const maps = [_]game.MapType{ .DesertFury, .TwinRivers, .UrbanFortress };
+            const mp_w: f32 = 176;
+            const mp_h: f32 = 34;
+            const mp_gap: f32 = 16;
+            const m_start_x = cx - (mp_w * 3 + mp_gap * 2) * 0.5;
+            const mp_y = cy + 92;
+            for (maps, 0..) |mp, i| {
+                const bx = m_start_x + @as(f32, @floatFromInt(i)) * (mp_w + mp_gap);
+                if (mouse_x >= bx and mouse_x <= bx + mp_w and mouse_y >= mp_y and mouse_y <= mp_y + mp_h) {
+                    state.menu_map = mp;
+                    playAudioCue(.UnitSelect, state.menu_faction);
+                }
+            }
             // Launch Skirmish button
             const launch_w: f32 = 280;
-            const launch_h: f32 = 54;
+            const launch_h: f32 = 52;
             const launch_x = cx - launch_w * 0.5;
-            const launch_y = cy + 125;
+            const launch_y = cy + 148;
             if (mouse_x >= launch_x and mouse_x <= launch_x + launch_w and mouse_y >= launch_y and mouse_y <= launch_y + launch_h) {
                 state.in_main_menu = false;
                 state.setupMatch(state.menu_faction, state.menu_difficulty);
@@ -1587,6 +1606,24 @@ fn triggerBuildSlot(state: *MainState, building: *game.Building, bld_idx: usize,
         if (btn_i < roster.len) {
             if (!state.game_state.queueProduction(roster[btn_i], bld_idx)) {
                 state.notifyEva("INSUFFICIENT FUNDS OR QUEUE FULL", true);
+            }
+        } else if (btn_i == 4) {
+            if (state.game_state.purchaseArmorUpgrade()) {
+                state.notifyEva("ARMOR UPGRADE COMPLETE! +25% UNIT HP", false);
+                playAudioCue(.UnitPromoted, state.game_state.player_faction);
+            } else if (state.game_state.armor_upgraded) {
+                state.notifyEva("ARMOR ALREADY UPGRADED", false);
+            } else {
+                state.notifyEva("INSUFFICIENT FUNDS ($1000)", true);
+            }
+        } else if (btn_i == 5) {
+            if (state.game_state.purchaseWeaponUpgrade()) {
+                state.notifyEva("WEAPON UPGRADE COMPLETE! +25% DAMAGE", false);
+                playAudioCue(.UnitPromoted, state.game_state.player_faction);
+            } else if (state.game_state.weapon_upgraded) {
+                state.notifyEva("WEAPONS ALREADY UPGRADED", false);
+            } else {
+                state.notifyEva("INSUFFICIENT FUNDS ($1200)", true);
             }
         }
     } else if (building.building_type == .CommandCenter) {
@@ -2403,13 +2440,13 @@ fn renderMainMenu(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const 
     }
 
     // Difficulty Selection
-    drawTextCentered(renderer, ctx, cx, cy + 20, "AI DIFFICULTY", 1.8, 0.82, 0.85, 0.9, 1.0);
+    drawTextCentered(renderer, ctx, cx, cy + 12, "AI DIFFICULTY", 1.6, 0.82, 0.85, 0.9, 1.0);
     const diffs = [_]game.Difficulty{ .Easy, .Normal, .Hard };
     const pill_w: f32 = 140;
-    const pill_h: f32 = 40;
+    const pill_h: f32 = 34;
     const pill_gap: f32 = 18;
     const d_start_x = cx - (pill_w * 3 + pill_gap * 2) * 0.5;
-    const pill_y = cy + 45;
+    const pill_y = cy + 32;
     for (diffs, 0..) |diff, i| {
         const bx = d_start_x + @as(f32, @floatFromInt(i)) * (pill_w + pill_gap);
         const selected = state.menu_difficulty == diff;
@@ -2417,19 +2454,37 @@ fn renderMainMenu(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const 
             state.current_mouse_y >= pill_y and state.current_mouse_y <= pill_y + pill_h;
         sprite_renderer_draw_rect(renderer, ctx, bx - 2, pill_y - 2, pill_w + 4, pill_h + 4, if (selected) 0.95 else 0.35, if (selected) 0.76 else 0.4, if (selected) 0.18 else 0.48, if (selected or hovered) 0.95 else 0.5);
         sprite_renderer_draw_rect(renderer, ctx, bx, pill_y, pill_w, pill_h, if (selected) 0.2 else 0.11, if (selected) 0.22 else 0.13, if (selected) 0.28 else 0.17, 1.0);
-        drawTextCentered(renderer, ctx, bx + pill_w * 0.5, pill_y + 13, diff.label(), 2.0, if (selected) 0.98 else 0.78, if (selected) 0.85 else 0.8, if (selected) 0.3 else 0.85, 1.0);
+        drawTextCentered(renderer, ctx, bx + pill_w * 0.5, pill_y + 11, diff.label(), 1.75, if (selected) 0.98 else 0.78, if (selected) 0.85 else 0.8, if (selected) 0.3 else 0.85, 1.0);
+    }
+
+    // Battlefield Map Selection
+    drawTextCentered(renderer, ctx, cx, cy + 73, "BATTLEFIELD MAP", 1.6, 0.82, 0.85, 0.9, 1.0);
+    const maps = [_]game.MapType{ .DesertFury, .TwinRivers, .UrbanFortress };
+    const mp_w: f32 = 176;
+    const mp_h: f32 = 34;
+    const mp_gap: f32 = 16;
+    const m_start_x = cx - (mp_w * 3 + mp_gap * 2) * 0.5;
+    const mp_y = cy + 92;
+    for (maps, 0..) |mp, i| {
+        const bx = m_start_x + @as(f32, @floatFromInt(i)) * (mp_w + mp_gap);
+        const selected = state.menu_map == mp;
+        const hovered = state.current_mouse_x >= bx and state.current_mouse_x <= bx + mp_w and
+            state.current_mouse_y >= mp_y and state.current_mouse_y <= mp_y + mp_h;
+        sprite_renderer_draw_rect(renderer, ctx, bx - 2, mp_y - 2, mp_w + 4, mp_h + 4, if (selected) 0.28 else 0.32, if (selected) 0.85 else 0.38, if (selected) 0.96 else 0.46, if (selected or hovered) 0.95 else 0.5);
+        sprite_renderer_draw_rect(renderer, ctx, bx, mp_y, mp_w, mp_h, if (selected) 0.14 else 0.1, if (selected) 0.22 else 0.12, if (selected) 0.28 else 0.16, 1.0);
+        drawTextCentered(renderer, ctx, bx + mp_w * 0.5, mp_y + 11, mp.label(), 1.45, if (selected) 0.4 else 0.78, if (selected) 0.95 else 0.82, if (selected) 1.0 else 0.88, 1.0);
     }
 
     // Launch Button
     const launch_w: f32 = 280;
-    const launch_h: f32 = 54;
+    const launch_h: f32 = 52;
     const launch_x = cx - launch_w * 0.5;
-    const launch_y = cy + 125;
+    const launch_y = cy + 148;
     const launch_hover = state.current_mouse_x >= launch_x and state.current_mouse_x <= launch_x + launch_w and
         state.current_mouse_y >= launch_y and state.current_mouse_y <= launch_y + launch_h;
     sprite_renderer_draw_rect(renderer, ctx, launch_x - 3, launch_y - 3, launch_w + 6, launch_h + 6, 1.0, 0.84, 0.22, 1.0);
     sprite_renderer_draw_rect(renderer, ctx, launch_x, launch_y, launch_w, launch_h, if (launch_hover) 0.2 else 0.14, if (launch_hover) 0.55 else 0.42, if (launch_hover) 0.24 else 0.18, 1.0);
-    drawTextCentered(renderer, ctx, cx, launch_y + 18, "LAUNCH SKIRMISH", 2.4, 1.0, 1.0, 1.0, 1.0);
+    drawTextCentered(renderer, ctx, cx, launch_y + 17, "LAUNCH SKIRMISH", 2.3, 1.0, 1.0, 1.0, 1.0);
 
     // Controls quick hint footer
     drawTextCentered(renderer, ctx, cx, vh - 46, "WASD/ARROWS/TRACKPAD: PAN | L-CLICK/DRAG: SELECT | R-CLICK: MOVE/ATTACK", 1.3, 0.62, 0.68, 0.75, 0.9);
@@ -2544,25 +2599,62 @@ fn renderTerrain(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
             const sx = wx - cam_x;
             const sy = wy - cam_y;
 
-            // Deterministic hash for organic desert variation
+            // Deterministic hash for organic map-specific terrain variation
             const h = (col *% 73856093) ^ (row *% 19349663);
             const shade = @as(f32, @floatFromInt(h & 31)) / 31.0;
-            const is_scrub = ((h >> 5) & 7) == 0;
-            const r = if (is_scrub) 0.44 + shade * 0.08 else 0.58 + shade * 0.09;
-            const g = if (is_scrub) 0.50 + shade * 0.07 else 0.50 + shade * 0.08;
-            const b = if (is_scrub) 0.30 + shade * 0.05 else 0.33 + shade * 0.06;
+            const is_accent = ((h >> 5) & 7) == 0;
+            var r: f32 = 0;
+            var g: f32 = 0;
+            var b: f32 = 0;
+            switch (state.current_map) {
+                .DesertFury => {
+                    r = if (is_accent) 0.44 + shade * 0.08 else 0.58 + shade * 0.09;
+                    g = if (is_accent) 0.50 + shade * 0.07 else 0.50 + shade * 0.08;
+                    b = if (is_accent) 0.30 + shade * 0.05 else 0.33 + shade * 0.06;
+                },
+                .TwinRivers => {
+                    r = if (is_accent) 0.46 + shade * 0.06 else 0.32 + shade * 0.08;
+                    g = if (is_accent) 0.44 + shade * 0.07 else 0.48 + shade * 0.09;
+                    b = if (is_accent) 0.28 + shade * 0.05 else 0.25 + shade * 0.06;
+                },
+                .UrbanFortress => {
+                    r = if (is_accent) 0.33 + shade * 0.05 else 0.40 + shade * 0.06;
+                    g = if (is_accent) 0.35 + shade * 0.05 else 0.41 + shade * 0.06;
+                    b = if (is_accent) 0.37 + shade * 0.05 else 0.42 + shade * 0.06;
+                },
+            }
             sprite_renderer_draw_rect(renderer, ctx, sx, sy, tw, th, r, g, b, 1.0);
         }
     }
 
-    // Tactical desert highways connecting the 3 bases through the center crossroads
-    sprite_renderer_draw_line(renderer, ctx, 240 - cam_x, 240 - cam_y, 960 - cam_x, 680 - cam_y, 34.0, 0.34, 0.33, 0.31, 0.85);
-    sprite_renderer_draw_line(renderer, ctx, 960 - cam_x, 680 - cam_y, 1580 - cam_x, 1020 - cam_y, 34.0, 0.34, 0.33, 0.31, 0.85);
-    sprite_renderer_draw_line(renderer, ctx, 960 - cam_x, 680 - cam_y, 1560 - cam_x, 220 - cam_y, 30.0, 0.36, 0.34, 0.31, 0.80);
-    // Dashed center stripes
-    sprite_renderer_draw_line(renderer, ctx, 240 - cam_x, 240 - cam_y, 960 - cam_x, 680 - cam_y, 2.0, 0.72, 0.66, 0.38, 0.45);
-    sprite_renderer_draw_line(renderer, ctx, 960 - cam_x, 680 - cam_y, 1580 - cam_x, 1020 - cam_y, 2.0, 0.72, 0.66, 0.38, 0.45);
-    sprite_renderer_draw_line(renderer, ctx, 960 - cam_x, 680 - cam_y, 1560 - cam_x, 220 - cam_y, 2.0, 0.72, 0.66, 0.38, 0.45);
+    // Map-specific tactical landmarks (Highways, Rivers & Bridges, or Urban Plazas!)
+    switch (state.current_map) {
+        .DesertFury => {
+            sprite_renderer_draw_line(renderer, ctx, 240 - cam_x, 240 - cam_y, 960 - cam_x, 680 - cam_y, 34.0, 0.34, 0.33, 0.31, 0.85);
+            sprite_renderer_draw_line(renderer, ctx, 960 - cam_x, 680 - cam_y, 1580 - cam_x, 1020 - cam_y, 34.0, 0.34, 0.33, 0.31, 0.85);
+            sprite_renderer_draw_line(renderer, ctx, 960 - cam_x, 680 - cam_y, 1560 - cam_x, 220 - cam_y, 30.0, 0.36, 0.34, 0.31, 0.80);
+            sprite_renderer_draw_line(renderer, ctx, 240 - cam_x, 240 - cam_y, 960 - cam_x, 680 - cam_y, 2.0, 0.72, 0.66, 0.38, 0.45);
+            sprite_renderer_draw_line(renderer, ctx, 960 - cam_x, 680 - cam_y, 1580 - cam_x, 1020 - cam_y, 2.0, 0.72, 0.66, 0.38, 0.45);
+            sprite_renderer_draw_line(renderer, ctx, 960 - cam_x, 680 - cam_y, 1560 - cam_x, 220 - cam_y, 2.0, 0.72, 0.66, 0.38, 0.45);
+        },
+        .TwinRivers => {
+            // Winding shimmering river channel + 3 strategic steel bridges!
+            const shimmer: f32 = 0.04 * @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.08);
+            sprite_renderer_draw_line(renderer, ctx, 980 - cam_x, 0 - cam_y, 920 - cam_x, 680 - cam_y, 68.0, 0.14, 0.38 + shimmer, 0.58 + shimmer, 0.88);
+            sprite_renderer_draw_line(renderer, ctx, 920 - cam_x, 680 - cam_y, 1020 - cam_x, 1400 - cam_y, 68.0, 0.14, 0.38 + shimmer, 0.58 + shimmer, 0.88);
+            // Bridges at North, Center, and South crossings
+            sprite_renderer_draw_rect(renderer, ctx, 895 - cam_x, 260 - cam_y, 125, 58, 0.46, 0.44, 0.42, 0.98);
+            sprite_renderer_draw_rect(renderer, ctx, 865 - cam_x, 650 - cam_y, 130, 68, 0.48, 0.46, 0.43, 0.98);
+            sprite_renderer_draw_rect(renderer, ctx, 925 - cam_x, 1040 - cam_y, 125, 58, 0.46, 0.44, 0.42, 0.98);
+        },
+        .UrbanFortress => {
+            // Urban avenues + fortified central concrete square
+            sprite_renderer_draw_rect(renderer, ctx, 0 - cam_x, 640 - cam_y, game.WORLD_WIDTH, 84, 0.24, 0.25, 0.27, 0.9);
+            sprite_renderer_draw_rect(renderer, ctx, 940 - cam_x, 0 - cam_y, 84, game.WORLD_HEIGHT, 0.24, 0.25, 0.27, 0.9);
+            sprite_renderer_draw_rect(renderer, ctx, 830 - cam_x, 540 - cam_y, 300, 280, 0.32, 0.33, 0.36, 0.92);
+            sprite_renderer_draw_rect(renderer, ctx, 842 - cam_x, 552 - cam_y, 276, 256, 0.26, 0.27, 0.3, 0.9);
+        },
+    }
 
     // Concrete base aprons
     sprite_renderer_draw_rect(renderer, ctx, 90 - cam_x, 110 - cam_y, 380, 290, 0.45, 0.44, 0.41, 0.55);
@@ -3502,6 +3594,36 @@ fn renderBuildButtons(renderer: *SpriteRenderer, ctx: *RenderContext, state: *co
 
                     if (hovered) {
                         tooltip_text = std.fmt.bufPrint(&tooltip_buf, "{s} | COST ${d} | HP {d:.0} | DMG {d:.0}", .{ uname, stats.cost, stats.health, stats.damage }) catch uname;
+                    }
+                }
+                // Slots 4 & 5: Faction Tech Upgrades (Armor +25% HP, Weapons +25% DMG)!
+                const up_costs = [_]i32{ game.types.ARMOR_UPGRADE_COST, game.types.WEAPON_UPGRADE_COST };
+                const up_done = [_]bool{ state.game_state.armor_upgraded, state.game_state.weapon_upgraded };
+                const up_labels = [_][]const u8{ "ARMOR+", "WEAPN+" };
+                for (0..2) |ui| {
+                    const btn_x: f32 = 16 + @as(f32, @floatFromInt(4 + ui)) * 70;
+                    const btn_y: f32 = vh - 92;
+                    const done = up_done[ui];
+                    const can_afford = !done and state.game_state.player_money >= up_costs[ui];
+                    const hovered = state.current_mouse_x >= btn_x and state.current_mouse_x <= btn_x + 64 and
+                        state.current_mouse_y >= btn_y and state.current_mouse_y <= btn_y + 78;
+                    sprite_renderer_draw_rect(renderer, ctx, btn_x, btn_y, 64, 78, if (done) 0.2 else if (hovered) 0.98 else 0.55, if (done) 0.78 else 0.45, 0.2, 1.0);
+                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 2, btn_y + 2, 60, 74, if (done) 0.1 else 0.16, if (done) 0.22 else 0.14, 0.12, 1.0);
+                    sprite_renderer_draw_filled_circle(renderer, ctx, btn_x + 32, btn_y + 24, 11, if (ui == 0) 0.3 else 0.95, if (ui == 0) 0.75 else 0.4, if (ui == 0) 0.95 else 0.15, 0.9);
+                    drawTextCentered(renderer, ctx, btn_x + 32, btn_y + 20, if (ui == 0) "HP" else "AP", 1.15, 0.08, 0.08, 0.1, 1.0);
+                    drawTextCentered(renderer, ctx, btn_x + 32, btn_y + 49, up_labels[ui], 1.1, 0.95, 0.92, 0.85, 1.0);
+                    if (done) {
+                        drawTextCentered(renderer, ctx, btn_x + 32, btn_y + 64, "DONE", 1.15, 0.25, 1.0, 0.45, 1.0);
+                    } else {
+                        var ucbuf: [16]u8 = undefined;
+                        const ucstr = std.fmt.bufPrint(&ucbuf, "${d}", .{up_costs[ui]}) catch "";
+                        drawTextCentered(renderer, ctx, btn_x + 32, btn_y + 64, ucstr, 1.1, if (can_afford) 0.96 else 0.9, if (can_afford) 0.84 else 0.25, 0.15, 1.0);
+                    }
+                    if (hovered) {
+                        tooltip_text = if (ui == 0)
+                            "COMPOSITE ARMOR UPGRADE ($1000) | +25% HP TO ALL UNITS"
+                        else
+                            "AP WEAPONS UPGRADE ($1200) | +25% DAMAGE TO ALL UNITS";
                     }
                 }
             } else if (building.building_type == .CommandCenter) {
