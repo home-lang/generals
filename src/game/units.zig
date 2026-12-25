@@ -241,6 +241,13 @@ fn lerpAngle(a: f32, b: f32, t: f32) f32 {
 
 pub const MAX_UNITS = 256;
 
+pub const ObstacleRect = struct {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+};
+
 pub const UnitManager = struct {
     units: [MAX_UNITS]Unit,
     count: usize,
@@ -350,6 +357,49 @@ pub const UnitManager = struct {
             }
         }
     }
+
+    /// Push ground units smoothly outside building obstacles (aircraft fly over freely)
+    pub fn resolveObstacleCollisions(self: *UnitManager, obstacles: []const ObstacleRect) void {
+        for (self.units[0..self.count]) |*u| {
+            if (!u.is_alive or u.is_aircraft) continue;
+            const r = u.size * 0.48;
+
+            for (obstacles) |obs| {
+                const closest_x = std.math.clamp(u.x, obs.x, obs.x + obs.width);
+                const closest_y = std.math.clamp(u.y, obs.y, obs.y + obs.height);
+                const dx = u.x - closest_x;
+                const dy = u.y - closest_y;
+                const dist_sq = dx * dx + dy * dy;
+
+                if (dist_sq < r * r) {
+                    if (dist_sq > 0.0001) {
+                        const dist = @sqrt(dist_sq);
+                        const pen = r - dist;
+                        u.x += (dx / dist) * pen;
+                        u.y += (dy / dist) * pen;
+                    } else {
+                        // Unit center is inside building AABB — push out along shallowest axis
+                        const left_d = u.x - obs.x;
+                        const right_d = (obs.x + obs.width) - u.x;
+                        const top_d = u.y - obs.y;
+                        const bot_d = (obs.y + obs.height) - u.y;
+                        const min_d = @min(@min(left_d, right_d), @min(top_d, bot_d));
+                        if (min_d == left_d) {
+                            u.x = obs.x - r;
+                        } else if (min_d == right_d) {
+                            u.x = obs.x + obs.width + r;
+                        } else if (min_d == top_d) {
+                            u.y = obs.y - r;
+                        } else {
+                            u.y = obs.y + obs.height + r;
+                        }
+                    }
+                    u.x = std.math.clamp(u.x, 20.0, types.WORLD_WIDTH - 20.0);
+                    u.y = std.math.clamp(u.y, 20.0, types.WORLD_HEIGHT - 20.0);
+                }
+            }
+        }
+    }
 };
 
 test "unit movement clamps inside world and veterancy boosts damage" {
@@ -373,4 +423,19 @@ test "unit separation pushes overlapping units apart" {
     mgr.resolveSeparation(0.1);
     const d = mgr.units[0].distanceTo(&mgr.units[1]);
     try std.testing.expect(d > 1.0);
+}
+
+test "ground units collide with building obstacles while aircraft fly over" {
+    var mgr = UnitManager.init();
+    const tank_idx = mgr.addUnit(Unit.create(220, 220, .USA, .Crusader)).?;
+    const heli_idx = mgr.addUnit(Unit.create(220, 220, .USA, .Comanche)).?;
+    const obs = [_]ObstacleRect{.{ .x = 200, .y = 200, .width = 80, .height = 80 }};
+    mgr.resolveObstacleCollisions(&obs);
+    // Tank must be pushed outside obstacle
+    const tx = mgr.units[tank_idx].x;
+    const ty = mgr.units[tank_idx].y;
+    const inside = tx > 200 and tx < 280 and ty > 200 and ty < 280;
+    try std.testing.expect(!inside);
+    // Helicopter remains unaffected
+    try std.testing.expectApproxEqAbs(@as(f32, 220.0), mgr.units[heli_idx].x, 0.01);
 }

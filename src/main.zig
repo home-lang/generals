@@ -1394,8 +1394,16 @@ fn updateGame(state: *MainState, dt: f32) void {
         unit.update(dt);
     }
 
-    // Soft separation so units don't overlap into a single dot
+    // Soft separation & building obstacle collision avoidance
     state.game_state.unit_manager.resolveSeparation(dt);
+    var obs_buf: [game.MAX_BUILDINGS]game.units.ObstacleRect = undefined;
+    var obs_count: usize = 0;
+    for (state.game_state.building_manager.getBuildings()) |b| {
+        if (!b.is_alive) continue;
+        obs_buf[obs_count] = .{ .x = b.x, .y = b.y, .width = b.width, .height = b.height };
+        obs_count += 1;
+    }
+    state.game_state.unit_manager.resolveObstacleCollisions(obs_buf[0..obs_count]);
 
     // Prune dead units from current selection cleanly
     var write: usize = 0;
