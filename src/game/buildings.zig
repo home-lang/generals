@@ -19,6 +19,7 @@ pub const Building = struct {
     rally_y: f32,
     turret_angle: f32,
     attack_timer: f32,
+    hit_flash: f32,
 
     pub fn create(x: f32, y: f32, building_type: types.BuildingType, faction: types.Faction) Building {
         const stats = types.getBuildingStats(building_type);
@@ -40,6 +41,7 @@ pub const Building = struct {
             .rally_y = clamped_y + stats.height * 0.5,
             .turret_angle = 0.0,
             .attack_timer = 0.0,
+            .hit_flash = 0.0,
         };
     }
 
@@ -63,6 +65,7 @@ pub const Building = struct {
     pub fn takeDamage(self: *Building, dmg: f32) bool {
         if (!self.is_alive) return false;
         self.health -= dmg;
+        self.hit_flash = 0.13;
         if (self.health <= 0) {
             self.health = 0;
             self.is_alive = false;

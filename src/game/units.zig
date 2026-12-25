@@ -27,6 +27,7 @@ pub const Unit = struct {
     attack_timer: f32,
     pdl_timer: f32,
     recoil: f32,
+    hit_flash: f32,
     target_unit: ?usize,
     target_building: ?usize,
     forced_target_unit: ?usize,
@@ -68,6 +69,7 @@ pub const Unit = struct {
             .attack_timer = 0,
             .pdl_timer = 0,
             .recoil = 0,
+            .hit_flash = 0,
             .target_unit = null,
             .target_building = null,
             .forced_target_unit = null,
@@ -130,6 +132,9 @@ pub const Unit = struct {
         }
         if (self.recoil > 0) {
             self.recoil = @max(0.0, self.recoil - dt * 5.5);
+        }
+        if (self.hit_flash > 0) {
+            self.hit_flash = @max(0.0, self.hit_flash - dt);
         }
 
         // Elite / Heroic passive self-repair
@@ -241,6 +246,7 @@ pub const Unit = struct {
     pub fn takeDamage(self: *Unit, dmg: f32) bool {
         if (!self.is_alive) return false;
         self.health -= dmg;
+        self.hit_flash = 0.13;
         if (self.health <= 0) {
             self.health = 0;
             self.is_alive = false;

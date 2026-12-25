@@ -3995,9 +3995,10 @@ fn renderBuildings(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const
         if (sx + building.width < -20 or sx > state.viewport_w + 20 or sy + building.height < -20 or sy > state.viewport_h + 20) continue;
 
         const colors = getFactionColors(building.faction);
-        const r = @min(1.0, colors.r + 0.1);
-        const g = @min(1.0, colors.g + 0.1);
-        const b = @max(0.0, colors.b - 0.1);
+        const flash_b: f32 = std.math.clamp(building.hit_flash / 0.13, 0.0, 1.0) * 0.55;
+        const r = @min(1.0, colors.r + 0.1 + flash_b);
+        const g = @min(1.0, colors.g + 0.1 + flash_b * 0.85);
+        const b = @min(1.0, @max(0.0, colors.b - 0.1) + flash_b * 0.65);
 
         // Ground shadow
         sprite_renderer_draw_rect(renderer, ctx, sx + 5, sy + 5, building.width, building.height, 0.0, 0.0, 0.0, 0.3);
@@ -4196,7 +4197,13 @@ fn renderUnits(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const Mai
         if (sx < -60 or sx > state.viewport_w + 60 or sy < -60 or sy > state.viewport_h + 60) continue;
 
         const half_size = unit.size / 2;
-        const colors = getFactionColors(unit.faction);
+        const base_colors = getFactionColors(unit.faction);
+        const flash_u: f32 = std.math.clamp(unit.hit_flash / 0.13, 0.0, 1.0) * 0.6;
+        const colors = RGB{
+            .r = @min(1.0, base_colors.r + flash_u),
+            .g = @min(1.0, base_colors.g + flash_u * 0.85),
+            .b = @min(1.0, base_colors.b + flash_u * 0.65),
+        };
 
         // Overlord Propaganda Aura ring (subtle tactical healing aura!)
         if (unit.unit_type == .Overlord) {

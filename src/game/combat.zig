@@ -250,15 +250,19 @@ pub const CombatSystem = struct {
                 continue;
             }
 
-            // Auto-acquire nearest enemy unit within attack range (even while moving!)
+            // Auto-acquire nearest enemy unit within attack range (prioritize armed combat threats over unarmed workers!)
             var best_unit: ?usize = null;
             var best_unit_dist: f32 = unit.attack_range;
+            var best_is_armed = false;
             for (all_units, 0..) |*other, j| {
                 if (i == j or !other.is_alive or other.faction == unit.faction) continue;
                 const d = unit.distanceTo(other);
-                if (d < best_unit_dist) {
+                if (d >= unit.attack_range) continue;
+                const armed = other.damage > 0;
+                if (best_unit == null or (armed and !best_is_armed) or (armed == best_is_armed and d < best_unit_dist)) {
                     best_unit_dist = d;
                     best_unit = j;
+                    best_is_armed = armed;
                 }
             }
 
@@ -276,15 +280,19 @@ pub const CombatSystem = struct {
                 continue;
             }
 
-            // Auto-acquire nearest enemy building within attack range
+            // Auto-acquire nearest enemy building within attack range (prioritize Defense Turrets first!)
             var best_bld: ?usize = null;
             var best_bld_dist: f32 = unit.attack_range;
+            var best_is_turret = false;
             for (all_buildings, 0..) |*bld, b_idx| {
                 if (!bld.is_alive or bld.faction == unit.faction) continue;
                 const d = bld.distanceToPoint(unit.x, unit.y);
-                if (d < best_bld_dist) {
+                if (d >= unit.attack_range) continue;
+                const is_turret = bld.building_type == .DefenseTurret;
+                if (best_bld == null or (is_turret and !best_is_turret) or (is_turret == best_is_turret and d < best_bld_dist)) {
                     best_bld_dist = d;
                     best_bld = b_idx;
+                    best_is_turret = is_turret;
                 }
             }
 
@@ -354,7 +362,11 @@ pub const CombatSystem = struct {
         const china_powered = building_manager.calculatePower(.China).net >= 0;
 
         for (all_buildings) |*bld| {
-            if (!bld.is_alive or bld.building_type != .DefenseTurret) continue;
+            if (!bld.is_alive) continue;
+            if (bld.hit_flash > 0) {
+                bld.hit_flash = @max(0.0, bld.hit_flash - dt);
+            }
+            if (bld.building_type != .DefenseTurret) continue;
             if (bld.attack_timer > 0) {
                 bld.attack_timer = @max(0.0, bld.attack_timer - dt);
             }
@@ -763,4 +775,28 @@ test "splash damage kills credit attacker with kills and veterancy" {
     try std.testing.expect(!um.units[e1].is_alive and !um.units[e2].is_alive);
     try std.testing.expect(um.units[ovl_idx].kills >= 2);
     try std.testing.expect(um.units[ovl_idx].veterancy >= 1);
+}
+
+test "smart targeting prioritizes armed threats over workers and defense turrets over passive buildings" {
+    var cs = CombatSystem.init();
+    var um = units.UnitManager.init();
+    var bm = buildings.BuildingManager.init();
+
+    const tank_idx = um.addUnit(units.Unit.create(200, 200, .USA, .Crusader)).?;
+    // Unarmed worker is closer (60px) than armed enemy tank (120px)
+    const worker_idx = um.addUnit(units.Unit.create(260, 200, .China, .Worker)).?;
+    const armed_idx = um.addUnit(units.Unit.create(320, 200, .China, .Battlemaster)).?;
+
+    cs.step(&um, &bm, 0.05, .USA);
+    try std.testing.expectEqual(@as(?usize, armed_idx), um.units[tank_idx].target_unit);
+
+    // Clear enemy units; place passive PowerPlant closer than DefenseTurret
+    um.units[worker_idx].is_alive = false;
+    um.units[armed_idx].is_alive = false;
+    um.units[tank_idx].attack_timer = 0;
+    _ = bm.addBuilding(buildings.Building.create(240, 180, .PowerPlant, .China));
+    const turret_idx = bm.addBuilding(buildings.Building.create(300, 180, .DefenseTurret, .China)).?;
+
+    cs.step(&um, &bm, 0.05, .USA);
+    try std.testing.expectEqual(@as(?usize, turret_idx), um.units[tank_idx].target_building);
 }
