@@ -192,6 +192,9 @@ generals/
 # Build and launch the playable macOS Metal game
 zig build run
 
+# Install as a native macOS app (/Applications/Generals.app + ~/.local/bin/generals)
+./scripts/install-macos.sh
+
 # Optimized release build
 zig build -Doptimize=ReleaseFast
 
@@ -209,12 +212,12 @@ zig build test-w3d
 
 ### Controls
 
-- **Camera**: `WASD` / Arrow Keys / Trackpad two-finger scroll / Middle-mouse drag / Edge-of-screen scroll / Minimap click-drag / `Space` or `H` (center on Command Center)
-- **Selection**: Left-click / Box drag / Double-click (all visible of same type) / `Shift+Click` (add) / `Cmd+A` or top-bar `ARMY` pill (select all combat units) / `Tab` or `DOZER` pill (cycle workers & buildings)
-- **Commands**: Right-click (move / focus-fire enemy unit or building / harvest supply pile / build construction site / set building rally point) / `G` + Click or `Shift+Right-Click` (Attack-Move) / `X` (Stop) / `K` (Hold Position)
+- **Camera**: `WASD` / Arrow Keys / Trackpad two-finger scroll / Middle-mouse drag / Edge-of-screen scroll / Minimap click-drag / `H` (center on Command Center) / `Space` (jump to last radar alert)
+- **Selection**: Left-click / Combat-priority smart box drag / Double-click (all visible of same type) / `Shift+Click` (add) / `Cmd+A` or top-bar `ARMY` pill (select all combat units) / `Tab` or `DOZER` pill (cycle workers & buildings)
+- **Commands**: Right-click (move / focus-fire enemy unit or building / harvest supply pile / build construction site / set building rally point, including on minimap) / `G` + Click or `Shift+Right-Click` (Attack-Move) / `X` (Stop) / `K` (Hold Position)
 - **Control Groups**: `Ctrl+1–9` or `Option+1–9` (assign) / `1–9` (recall; double-tap to center camera) / clickable group tabs
 - **Base & Production**: `Q`/`E`/`Z`/`C` (quick-build slots 1–4) / `Shift+Click` (queue 5× units) / Right-click queue bar (cancel & refund) / `R` (repair building) / `Delete` (sell building)
-- **Generals Powers & HUD**: `V` (Spy Satellite recon) / `B` (Faction Strike: Particle Cannon / Nuke Barrage / Scud Ambush) / `I` (Tactical Intel scoreboard) / `P` (Pause) / `+`/`-` (Game speed `0.5×–4×`) / `F` (Fog of War) / `M` (Mute audio) / `N` (Next music track)
+- **Generals Powers & HUD**: `V` (Spy Satellite recon) / `B` (Faction Strike: Particle Cannon / Nuke Barrage / Scud Ambush) / `I` (Tactical Intel scoreboard) / `P` or `Esc` (Pause) / `+`/`-` or top-bar speed pill (`0.5×–4×`) / `F` (Fog of War) / `M` (Mute) / `[`/`]` (Volume) / `N` (Next music track)
 
 ### Extract Game Assets
 
