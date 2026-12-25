@@ -113,6 +113,7 @@ extern fn macos_audio_set_muted(muted: bool) void;
 extern fn macos_audio_is_muted() bool;
 extern fn macos_audio_set_master_volume(vol: f32) void;
 extern fn macos_audio_get_master_volume() f32;
+extern fn macos_audio_set_music_duck(ducked: bool) void;
 extern fn macos_audio_play_wav(filename: [*:0]const u8, volume: f32, cooldown_slot: u32, min_interval_sec: f32) void;
 extern fn macos_audio_play_music(rel_path: [*:0]const u8, volume: f32, loop: bool) void;
 extern fn macos_audio_stop_music() void;
@@ -421,6 +422,12 @@ const LaserBeam = struct {
     is_active: bool,
 };
 
+const BattleLogEntry = struct {
+    text: []const u8,
+    timer: f32,
+    is_alert: bool,
+};
+
 // =============================================================================
 // Main Game State (combines modules with rendering state)
 // =============================================================================
@@ -510,10 +517,12 @@ const MainState = struct {
     career_kills: u32,
     career_best_sec: u32,
 
-    // EVA notification ticker & audio state
+    // EVA notification ticker, battle log & audio state
     eva_message: []const u8,
     eva_timer: f32,
     eva_is_alert: bool,
+    battle_log: [4]BattleLogEntry,
+    battle_log_count: usize,
     was_low_power: bool,
     played_end_music: bool,
     music_track: u8,
@@ -625,6 +634,8 @@ const MainState = struct {
             .eva_message = "",
             .eva_timer = 0,
             .eva_is_alert = false,
+            .battle_log = undefined,
+            .battle_log_count = 0,
             .was_low_power = false,
             .played_end_music = false,
             .music_track = 0,
@@ -780,6 +791,7 @@ const MainState = struct {
             "TOTAL WAR - DESTROY ALL ENEMY STRUCTURES!";
         self.eva_timer = 4.5;
         self.eva_is_alert = false;
+        self.battle_log_count = 0;
         self.was_low_power = false;
         self.played_end_music = false;
         self.frame_count = 0;
@@ -813,6 +825,19 @@ const MainState = struct {
         self.eva_message = msg;
         self.eva_timer = if (is_alert) 3.8 else 2.8;
         self.eva_is_alert = is_alert;
+        // Record in fading Battle Event Log (deduplicate consecutive identical messages)
+        if (self.battle_log_count > 0 and std.mem.eql(u8, self.battle_log[self.battle_log_count - 1].text, msg)) {
+            self.battle_log[self.battle_log_count - 1].timer = 7.5;
+            return;
+        }
+        if (self.battle_log_count == self.battle_log.len) {
+            for (0..self.battle_log.len - 1) |i| {
+                self.battle_log[i] = self.battle_log[i + 1];
+            }
+            self.battle_log_count -= 1;
+        }
+        self.battle_log[self.battle_log_count] = .{ .text = msg, .timer = 7.5, .is_alert = is_alert };
+        self.battle_log_count += 1;
     }
 
     pub fn awardGeneralXp(self: *MainState, amount: u32) void {
@@ -2540,6 +2565,18 @@ fn updateGame(state: *MainState, dt: f32) void {
     if (state.eva_timer > 0) {
         state.eva_timer = @max(0.0, state.eva_timer - dt);
     }
+    var bl_i: usize = 0;
+    while (bl_i < state.battle_log_count) {
+        state.battle_log[bl_i].timer -= dt;
+        if (state.battle_log[bl_i].timer <= 0) {
+            for (bl_i..state.battle_log_count - 1) |k| {
+                state.battle_log[k] = state.battle_log[k + 1];
+            }
+            state.battle_log_count -= 1;
+            continue;
+        }
+        bl_i += 1;
+    }
     state.match_time += dt;
 
     state.frame_count += 1;
@@ -3074,6 +3111,11 @@ fn processCombat(state: *MainState, dt: f32) void {
                 if (ev.faction == state.game_state.player_faction) {
                     state.notifyEva("UNIT PROMOTED!", false);
                     state.addFloatingText(ev.x, ev.y - 18, "PROMOTED!", 1.0, 0.85, 0.2);
+                    for (0..12) |_| {
+                        const ang = state.nextRandFloat() * std.math.pi * 2.0;
+                        const spd = 30.0 + state.nextRandFloat() * 75.0;
+                        state.spawnParticle(ev.x, ev.y, @cos(ang) * spd, @sin(ang) * spd, 4.0, 1.0, 0.88, 0.2, 0.65);
+                    }
                     playAudioCue(.UnitPromoted, state.game_state.player_faction);
                 }
             },
@@ -4886,6 +4928,16 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
         drawTextCentered(renderer, ctx, vw * 0.5, 56, state.eva_message, 1.8, 1.0, if (state.eva_is_alert) 0.88 else 0.98, if (state.eva_is_alert) 0.82 else 1.0, alpha);
     }
 
+    // Compact fading Battle Event Log (top-left below resource bar, never obscures combat!)
+    for (state.battle_log[0..state.battle_log_count], 0..) |entry, li| {
+        const a: f32 = @min(1.0, entry.timer * 0.7);
+        const ly: f32 = 48.0 + @as(f32, @floatFromInt(li)) * 20.0;
+        const bw = font.measureWidth(entry.text, 1.1) + 14.0;
+        sprite_renderer_draw_rect(renderer, ctx, 10, ly, bw, 17, if (entry.is_alert) 0.34 else 0.06, if (entry.is_alert) 0.07 else 0.1, if (entry.is_alert) 0.07 else 0.16, 0.78 * a);
+        sprite_renderer_draw_rect(renderer, ctx, 10, ly, 3, 17, if (entry.is_alert) 1.0 else 0.25, if (entry.is_alert) 0.25 else 0.82, if (entry.is_alert) 0.2 else 0.95, a);
+        drawText(renderer, ctx, 17, ly + 5, entry.text, 1.1, 0.96, if (entry.is_alert) 0.88 else 0.96, if (entry.is_alert) 0.85 else 0.98, a);
+    }
+
     // Clickable Control Group tabs just above bottom HUD
     var grp_x: f32 = 16;
     for (0..9) |g_idx| {
@@ -5645,6 +5697,7 @@ pub fn main() !void {
 
         const is_paused = macos_window_is_paused();
         const game_speed = macos_window_get_game_speed();
+        macos_audio_set_music_duck(is_paused);
 
         handleInput(&state, &window, dt);
         if (!state.in_main_menu and !is_paused and !state.victory_checker.isGameOver()) {

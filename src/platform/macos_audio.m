@@ -15,7 +15,12 @@ static AVAudioPlayer *g_musicPlayer = nil;
 static NSString *g_currentMusic = nil;
 static float g_musicVolume = 0.25f;
 static float g_masterVolume = 1.0f;
+static BOOL g_musicDucked = NO;
 static NSTimeInterval g_lastPlayed[MAX_COOLDOWN_SLOTS] = {0};
+
+static inline float effectiveMusicVolume(void) {
+    return g_musicVolume * g_masterVolume * (g_musicDucked ? 0.35f : 1.0f);
+}
 static BOOL g_audioMuted = NO;
 static BOOL g_audioInitialized = NO;
 static NSString *g_audioBaseDir = nil;
@@ -76,9 +81,20 @@ void macos_audio_set_muted(bool muted) {
             }
         } else {
             if (g_musicPlayer && !g_musicPlayer.isPlaying) {
-                g_musicPlayer.volume = g_musicVolume * g_masterVolume;
+                g_musicPlayer.volume = effectiveMusicVolume();
                 [g_musicPlayer play];
             }
+        }
+    }
+}
+
+void macos_audio_set_music_duck(bool ducked) {
+    BOOL d = ducked ? YES : NO;
+    if (g_musicDucked == d) return;
+    g_musicDucked = d;
+    @autoreleasepool {
+        if (g_musicPlayer) {
+            g_musicPlayer.volume = effectiveMusicVolume();
         }
     }
 }
@@ -87,7 +103,7 @@ void macos_audio_set_master_volume(float vol) {
     g_masterVolume = fmaxf(0.0f, fminf(1.0f, vol));
     @autoreleasepool {
         if (g_musicPlayer) {
-            g_musicPlayer.volume = g_musicVolume * g_masterVolume;
+            g_musicPlayer.volume = effectiveMusicVolume();
         }
     }
 }
@@ -105,7 +121,7 @@ void macos_audio_play_music(const char *rel_path, float volume, bool loop) {
         NSString *rel = [NSString stringWithUTF8String:rel_path];
         if (g_currentMusic && [g_currentMusic isEqualToString:rel] && g_musicPlayer) {
             g_musicVolume = fmaxf(0.0f, fminf(1.0f, volume));
-            g_musicPlayer.volume = g_musicVolume * g_masterVolume;
+            g_musicPlayer.volume = effectiveMusicVolume();
             if (!g_audioMuted && !g_musicPlayer.isPlaying) {
                 [g_musicPlayer play];
             }
@@ -128,7 +144,7 @@ void macos_audio_play_music(const char *rel_path, float volume, bool loop) {
         if (!player || error) return;
 
         g_musicVolume = fmaxf(0.0f, fminf(1.0f, volume));
-        player.volume = g_musicVolume * g_masterVolume;
+        player.volume = effectiveMusicVolume();
         player.numberOfLoops = loop ? -1 : 0;
         [player prepareToPlay];
         g_musicPlayer = player;
