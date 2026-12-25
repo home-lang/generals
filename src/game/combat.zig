@@ -3,6 +3,7 @@ const std = @import("std");
 const types = @import("types.zig");
 const units = @import("units.zig");
 const buildings = @import("buildings.zig");
+const pathing = @import("pathing.zig");
 
 pub const MAX_PROJECTILES = 192;
 
@@ -32,12 +33,16 @@ pub const CombatEventKind = enum {
     BuildingDestroyed,
     UnitPromoted,
     BaseUnderAttack,
+    LaserIntercept,
+    SalvageBonus,
 };
 
 pub const CombatEvent = struct {
     kind: CombatEventKind,
     x: f32,
     y: f32,
+    x2: f32 = 0,
+    y2: f32 = 0,
     radius: f32,
     faction: types.Faction,
 };
@@ -136,9 +141,53 @@ pub const CombatSystem = struct {
         dt: f32,
         player_faction: types.Faction,
     ) void {
+        self.stepWithNav(unit_manager, building_manager, dt, player_faction, null);
+    }
+
+    pub fn stepWithNav(
+        self: *CombatSystem,
+        unit_manager: *units.UnitManager,
+        building_manager: *buildings.BuildingManager,
+        dt: f32,
+        player_faction: types.Faction,
+        nav_grid: ?*const pathing.NavGrid,
+    ) void {
         self.clearEvents();
         const all_units = unit_manager.getUnits();
         const all_buildings = building_manager.getBuildings();
+
+        // 0. Signature Faction Hero Perks: Overlord Propaganda Aura & Paladin Point-Defense Laser
+        for (all_units, 0..) |*unit, i| {
+            if (!unit.is_alive) continue;
+            if (unit.unit_type == .Overlord) {
+                for (all_units, 0..) |*ally, j| {
+                    if (i == j or !ally.is_alive or ally.faction != unit.faction or ally.health >= ally.max_health) continue;
+                    if (unit.distanceTo(ally) <= 135.0) {
+                        ally.health = @min(ally.max_health, ally.health + 6.0 * dt);
+                    }
+                }
+            } else if (unit.unit_type == .Paladin and unit.pdl_timer <= 0) {
+                for (self.projectiles[0..self.projectile_count]) |*p| {
+                    if (!p.is_active or p.faction == unit.faction or p.kind != .Rocket) continue;
+                    const dx = p.x - unit.x;
+                    const dy = p.y - unit.y;
+                    if (dx * dx + dy * dy <= 115.0 * 115.0) {
+                        p.is_active = false;
+                        unit.pdl_timer = 1.8;
+                        self.emitEvent(.{
+                            .kind = .LaserIntercept,
+                            .x = unit.x,
+                            .y = unit.y,
+                            .x2 = p.x,
+                            .y2 = p.y,
+                            .radius = 12,
+                            .faction = unit.faction,
+                        });
+                        break;
+                    }
+                }
+            }
+        }
 
         // 1. Unit combat & target chasing
         for (all_units, 0..) |*unit, i| {
@@ -168,7 +217,14 @@ pub const CombatSystem = struct {
                     if (unit.canAttack()) {
                         self.fireUnitAtUnit(unit, i, target, target_idx);
                     }
-                } else if (unit.waypoint_count == 0 or unit.waypoint_idx >= unit.waypoint_count) {
+                } else if (nav_grid != null and !unit.is_aircraft and !nav_grid.?.hasLineOfSight(unit.x, unit.y, target.x, target.y)) {
+                    if (unit.waypoint_count == 0 or unit.waypoint_idx >= unit.waypoint_count) {
+                        const saved = target_idx;
+                        unit.moveToPath(nav_grid.?, target.x, target.y, false);
+                        unit.forced_target_unit = saved;
+                    }
+                } else {
+                    unit.waypoint_count = 0;
                     unit.target_x = target.x;
                     unit.target_y = target.y;
                 }
@@ -252,6 +308,9 @@ pub const CombatSystem = struct {
                     if (!other.is_alive or other.faction == unit.faction) continue;
                     const d = unit.distanceTo(other);
                     if (d < sight_dist) {
+                        if (nav_grid) |grid| {
+                            if (!unit.is_aircraft and !grid.hasLineOfSight(unit.x, unit.y, other.x, other.y)) continue;
+                        }
                         sight_dist = d;
                         sight_enemy = j;
                     }
@@ -267,7 +326,7 @@ pub const CombatSystem = struct {
                     unit.target_y = unit.attack_move_y;
                 }
             } else if (unit.isIdle() and !unit.hold_position) {
-                // Idle guard: chase enemies slightly beyond range (skipped when holding position!)
+                // Idle guard: chase enemies slightly beyond range (skipped when holding position or blocked by river/walls!)
                 const guard_range = @min(unit.vision_range, unit.attack_range * 1.45);
                 var guard_target: ?usize = null;
                 var guard_dist: f32 = guard_range;
@@ -275,6 +334,9 @@ pub const CombatSystem = struct {
                     if (!other.is_alive or other.faction == unit.faction) continue;
                     const d = unit.distanceTo(other);
                     if (d < guard_dist) {
+                        if (nav_grid) |grid| {
+                            if (!unit.is_aircraft and !grid.hasLineOfSight(unit.x, unit.y, other.x, other.y)) continue;
+                        }
                         guard_dist = d;
                         guard_target = j;
                     }
@@ -484,6 +546,33 @@ pub const CombatSystem = struct {
         }
     }
 
+    fn creditUnitKill(
+        self: *CombatSystem,
+        p: *const Projectile,
+        victim_type: types.UnitType,
+        victim_x: f32,
+        victim_y: f32,
+        unit_manager: *units.UnitManager,
+    ) void {
+        if (p.attacker_unit_idx) |a_idx| {
+            if (unit_manager.getUnit(a_idx)) |attacker| {
+                if (attacker.is_alive) {
+                    if (attacker.addKill()) {
+                        self.emitEvent(.{ .kind = .UnitPromoted, .x = attacker.x, .y = attacker.y, .radius = 18, .faction = attacker.faction });
+                    }
+                    // Authentic GLA Vehicle Auto-Salvage on enemy vehicle kills!
+                    const is_gla_veh = attacker.faction == .GLA and
+                        (attacker.unit_type == .Technical or attacker.unit_type == .Scorpion or attacker.unit_type == .QuadCannon);
+                    const victim_is_veh = victim_type != .Infantry and victim_type != .Worker;
+                    if (is_gla_veh and victim_is_veh) {
+                        attacker.health = @min(attacker.max_health, attacker.health + 15.0);
+                        self.emitEvent(.{ .kind = .SalvageBonus, .x = victim_x, .y = victim_y, .radius = 16, .faction = attacker.faction });
+                    }
+                }
+            }
+        }
+    }
+
     fn applyImpact(
         self: *CombatSystem,
         p: *const Projectile,
@@ -497,13 +586,7 @@ pub const CombatSystem = struct {
                     const died = target.takeDamage(p.damage);
                     if (died) {
                         self.emitEvent(.{ .kind = .UnitDestroyed, .x = target.x, .y = target.y, .radius = target.size * 1.15, .faction = target.faction });
-                        if (p.attacker_unit_idx) |a_idx| {
-                            if (unit_manager.getUnit(a_idx)) |attacker| {
-                                if (attacker.is_alive and attacker.addKill()) {
-                                    self.emitEvent(.{ .kind = .UnitPromoted, .x = attacker.x, .y = attacker.y, .radius = 18, .faction = attacker.faction });
-                                }
-                            }
-                        }
+                        self.creditUnitKill(p, target.unit_type, target.x, target.y, unit_manager);
                     } else {
                         self.emitEvent(.{ .kind = .UnitHit, .x = target.x, .y = target.y, .radius = 8, .faction = target.faction });
                     }
@@ -532,7 +615,7 @@ pub const CombatSystem = struct {
             }
         }
 
-        // Splash damage to nearby enemy units
+        // Splash damage to nearby enemy units (also awards veterancy & salvage on kills!)
         if (p.splash_radius > 0) {
             for (unit_manager.getUnits(), 0..) |*u, u_idx| {
                 if (!u.is_alive or u.faction == p.faction) continue;
@@ -542,6 +625,7 @@ pub const CombatSystem = struct {
                     const falloff = 1.0 - (d / p.splash_radius) * 0.5;
                     if (u.takeDamage(p.damage * 0.45 * falloff)) {
                         self.emitEvent(.{ .kind = .UnitDestroyed, .x = u.x, .y = u.y, .radius = u.size, .faction = u.faction });
+                        self.creditUnitKill(p, u.unit_type, u.x, u.y, unit_manager);
                     }
                 }
             }
@@ -612,4 +696,70 @@ test "hold position unit does not chase out-of-range enemies" {
     cs.step(&um, &bm, 0.1, .USA);
     um.units[guard_idx].update(0.5);
     try std.testing.expectApproxEqAbs(@as(f32, 200.0), um.units[guard_idx].x, 0.01);
+}
+
+test "Paladin point-defense laser intercepts incoming enemy rockets" {
+    var cs = CombatSystem.init();
+    var um = units.UnitManager.init();
+    var bm = buildings.BuildingManager.init();
+
+    const pal_idx = um.addUnit(units.Unit.create(300, 300, .USA, .Paladin)).?;
+    cs.spawnProjectile(.{
+        .x = 380,
+        .y = 300,
+        .prev_x = 390,
+        .prev_y = 300,
+        .target_x = 300,
+        .target_y = 300,
+        .speed = 380,
+        .damage = 40,
+        .splash_radius = 14,
+        .kind = .Rocket,
+        .faction = .GLA,
+        .attacker_unit_idx = null,
+        .target_unit_idx = pal_idx,
+        .target_building_idx = null,
+        .is_active = true,
+        .lifetime = 2.0,
+    });
+
+    cs.step(&um, &bm, 0.05, .USA);
+    try std.testing.expectEqual(@as(usize, 0), cs.projectile_count);
+    try std.testing.expect(um.units[pal_idx].pdl_timer > 0);
+    try std.testing.expect(cs.event_count >= 1);
+    try std.testing.expectEqual(CombatEventKind.LaserIntercept, cs.events[0].kind);
+}
+
+test "Overlord propaganda aura heals nearby friendly units" {
+    var cs = CombatSystem.init();
+    var um = units.UnitManager.init();
+    var bm = buildings.BuildingManager.init();
+
+    _ = um.addUnit(units.Unit.create(400, 400, .China, .Overlord));
+    const ally_idx = um.addUnit(units.Unit.create(460, 400, .China, .Battlemaster)).?;
+    um.units[ally_idx].health = 80;
+
+    cs.step(&um, &bm, 1.0, .China);
+    try std.testing.expect(um.units[ally_idx].health > 85.0);
+}
+
+test "splash damage kills credit attacker with kills and veterancy" {
+    var cs = CombatSystem.init();
+    var um = units.UnitManager.init();
+    var bm = buildings.BuildingManager.init();
+
+    const ovl_idx = um.addUnit(units.Unit.create(200, 200, .China, .Overlord)).?;
+    const e1 = um.addUnit(units.Unit.create(320, 200, .USA, .Infantry)).?;
+    const e2 = um.addUnit(units.Unit.create(332, 200, .USA, .Infantry)).?;
+    um.units[e1].health = 5;
+    um.units[e2].health = 5;
+
+    cs.step(&um, &bm, 0.05, .China);
+    var t: usize = 0;
+    while (t < 20) : (t += 1) {
+        cs.step(&um, &bm, 0.05, .China);
+    }
+    try std.testing.expect(!um.units[e1].is_alive and !um.units[e2].is_alive);
+    try std.testing.expect(um.units[ovl_idx].kills >= 2);
+    try std.testing.expect(um.units[ovl_idx].veterancy >= 1);
 }

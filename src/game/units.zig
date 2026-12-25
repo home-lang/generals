@@ -25,6 +25,7 @@ pub const Unit = struct {
     vision_range: f32,
     attack_cooldown: f32,
     attack_timer: f32,
+    pdl_timer: f32,
     target_unit: ?usize,
     target_building: ?usize,
     forced_target_unit: ?usize,
@@ -64,6 +65,7 @@ pub const Unit = struct {
             .vision_range = stats.vision,
             .attack_cooldown = stats.cooldown,
             .attack_timer = 0,
+            .pdl_timer = 0,
             .target_unit = null,
             .target_building = null,
             .forced_target_unit = null,
@@ -117,9 +119,12 @@ pub const Unit = struct {
         self.x = std.math.clamp(self.x, margin, types.WORLD_WIDTH - margin);
         self.y = std.math.clamp(self.y, margin, types.WORLD_HEIGHT - margin);
 
-        // Update attack timer
+        // Update attack & point-defense timers
         if (self.attack_timer > 0) {
             self.attack_timer = @max(0.0, self.attack_timer - dt);
+        }
+        if (self.pdl_timer > 0) {
+            self.pdl_timer = @max(0.0, self.pdl_timer - dt);
         }
 
         // Elite / Heroic passive self-repair

@@ -347,6 +347,16 @@ const CraterDecal = struct {
     is_active: bool,
 };
 
+const LaserBeam = struct {
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    lifetime: f32,
+    max_lifetime: f32,
+    is_active: bool,
+};
+
 // =============================================================================
 // Main Game State (combines modules with rendering state)
 // =============================================================================
@@ -393,6 +403,8 @@ const MainState = struct {
     craters: [64]CraterDecal,
     crater_head: usize,
     crater_count: usize,
+    laser_beams: [24]LaserBeam,
+    laser_beam_count: usize,
     minimap_ping: MinimapPing,
     ai_strike: IncomingStrike,
     ai_strike_cooldown: f32,
@@ -496,6 +508,8 @@ const MainState = struct {
             .craters = undefined,
             .crater_head = 0,
             .crater_count = 0,
+            .laser_beams = undefined,
+            .laser_beam_count = 0,
             .minimap_ping = .{ .x = 0, .y = 0, .timer = 0, .is_active = false },
             .ai_strike = .{ .x = 0, .y = 0, .radius = 105, .countdown = 0, .source_faction = .China, .is_active = false },
             .ai_strike_cooldown = 75.0,
@@ -581,6 +595,7 @@ const MainState = struct {
         self.floating_text_count = 0;
         self.crater_head = 0;
         self.crater_count = 0;
+        self.laser_beam_count = 0;
         self.minimap_ping = .{ .x = 0, .y = 0, .timer = 0, .is_active = false };
         self.ai_strike = .{ .x = 0, .y = 0, .radius = 105, .countdown = 0, .source_faction = .China, .is_active = false };
         self.ai_strike_cooldown = 75.0;
@@ -824,6 +839,21 @@ const MainState = struct {
         };
         self.crater_head = (self.crater_head + 1) % self.craters.len;
         if (self.crater_count < self.craters.len) self.crater_count += 1;
+    }
+
+    pub fn addLaserBeam(self: *MainState, x1: f32, y1: f32, x2: f32, y2: f32) void {
+        if (self.laser_beam_count < self.laser_beams.len) {
+            self.laser_beams[self.laser_beam_count] = .{
+                .x1 = x1,
+                .y1 = y1,
+                .x2 = x2,
+                .y2 = y2,
+                .lifetime = 0.22,
+                .max_lifetime = 0.22,
+                .is_active = true,
+            };
+            self.laser_beam_count += 1;
+        }
     }
 
     pub fn addOrderMarker(self: *MainState, x: f32, y: f32, is_attack: bool) void {
@@ -2533,11 +2563,12 @@ fn updateConstruction(state: *MainState, dt: f32) void {
 }
 
 fn processCombat(state: *MainState, dt: f32) void {
-    state.combat_system.step(
+    state.combat_system.stepWithNav(
         &state.game_state.unit_manager,
         &state.game_state.building_manager,
         dt,
         state.game_state.player_faction,
+        &state.nav_grid,
     );
 
     // Handle combat events (visual FX + audio cues + cleanup for destroyed buildings)
@@ -2609,6 +2640,25 @@ fn processCombat(state: *MainState, dt: f32) void {
                 state.triggerMinimapPing(ev.x, ev.y);
                 playAudioCue(.BaseUnderAttack, state.game_state.player_faction);
             },
+            .LaserIntercept => {
+                state.addLaserBeam(ev.x, ev.y, ev.x2, ev.y2);
+                if (visible) {
+                    state.spawnExplosionBurst(ev.x2, ev.y2, 6);
+                }
+            },
+            .SalvageBonus => {
+                if (ev.faction == state.game_state.player_faction) {
+                    state.game_state.player_money += 45;
+                    state.addFloatingText(ev.x, ev.y - 16, "+$45 SCRAP", 0.96, 0.78, 0.25);
+                } else {
+                    for (0..2) |ai_i| {
+                        if (state.ai_enemies[ai_i].faction == ev.faction) {
+                            state.ai_money[ai_i] += 45;
+                            break;
+                        }
+                    }
+                }
+            },
         }
     }
 
@@ -2677,6 +2727,21 @@ fn updateParticlesAndPopups(state: *MainState, dt: f32) void {
                 0.95,
             );
         }
+    }
+
+    // Age laser intercept beams
+    var lb_idx: usize = 0;
+    while (lb_idx < state.laser_beam_count) {
+        var lb = &state.laser_beams[lb_idx];
+        lb.lifetime -= dt;
+        if (lb.lifetime <= 0) {
+            if (lb_idx < state.laser_beam_count - 1) {
+                state.laser_beams[lb_idx] = state.laser_beams[state.laser_beam_count - 1];
+            }
+            state.laser_beam_count -= 1;
+            continue;
+        }
+        lb_idx += 1;
     }
 
     // Age battlefield scorch craters
@@ -3625,6 +3690,12 @@ fn renderUnits(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const Mai
         const half_size = unit.size / 2;
         const colors = getFactionColors(unit.faction);
 
+        // Overlord Propaganda Aura ring (subtle tactical healing aura!)
+        if (unit.unit_type == .Overlord) {
+            const aura_pulse: f32 = 0.2 + 0.12 * @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.1);
+            sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, 135.0, 0.96, 0.36, 0.16, aura_pulse);
+        }
+
         // Selection circle (+ subtle weapon range preview when single unit selected)
         if (unit.selected) {
             sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, unit.size * 0.72, 0.1, 1.0, 0.2, 0.95);
@@ -3754,6 +3825,19 @@ fn renderEffects(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
                 sprite_renderer_draw_line(renderer, ctx, psx, psy, sx, sy, 1.5, 0.9, 1.0, 1.0, 1.0);
             },
         }
+    }
+
+    // Paladin Point-Defense Laser intercept beams!
+    for (state.laser_beams[0..state.laser_beam_count]) |lb| {
+        if (!lb.is_active) continue;
+        const a = lb.lifetime / lb.max_lifetime;
+        const lx1 = state.worldToScreenX(lb.x1);
+        const ly1 = state.worldToScreenY(lb.y1);
+        const lx2 = state.worldToScreenX(lb.x2);
+        const ly2 = state.worldToScreenY(lb.y2);
+        sprite_renderer_draw_line(renderer, ctx, lx1, ly1, lx2, ly2, 5.0, 0.15, 0.85, 1.0, a * 0.55);
+        sprite_renderer_draw_line(renderer, ctx, lx1, ly1, lx2, ly2, 2.0, 0.9, 1.0, 1.0, a);
+        sprite_renderer_draw_filled_circle(renderer, ctx, lx2, ly2, 8.0 * a, 0.35, 0.95, 1.0, a);
     }
 
     // Explosions
