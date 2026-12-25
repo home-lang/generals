@@ -2477,7 +2477,16 @@ fn updateAIProduction(state: *MainState, dt: f32) void {
             if (state.game_state.building_manager.getBuilding(completed.building_idx)) |building| {
                 if (building.is_alive) {
                     const spawn = building.getSpawnPoint();
-                    if (state.game_state.unit_manager.addUnit(game.Unit.create(spawn.x, spawn.y, state.ai_enemies[i].faction, completed.unit_type))) |u_idx| {
+                    var new_u = game.Unit.create(spawn.x, spawn.y, state.ai_enemies[i].faction, completed.unit_type);
+                    if (state.ai_enemies[i].armor_upgraded) {
+                        new_u.max_health *= 1.25;
+                        new_u.health = new_u.max_health;
+                    }
+                    if (state.ai_enemies[i].weapon_upgraded and new_u.damage > 0) {
+                        new_u.base_damage *= 1.25;
+                        new_u.damage *= 1.25;
+                    }
+                    if (state.game_state.unit_manager.addUnit(new_u)) |u_idx| {
                         if (completed.unit_type == .Worker) {
                             _ = state.worker_manager.registerWorker(u_idx);
                         }
@@ -2570,8 +2579,21 @@ fn updateWorkers(state: *MainState, dt: f32) void {
                             if (dist < harvest_distance) {
                                 worker.state = .Harvesting;
                                 worker.harvest_timer = worker.harvest_time;
-                            } else if (unit.isIdle() and unit.waypoint_count == 0) {
-                                unit.moveToPath(&state.nav_grid, pile.x, pile.y, false);
+                                worker.stuck_timer = 0;
+                            } else {
+                                const mdx = unit.x - worker.last_x;
+                                const mdy = unit.y - worker.last_y;
+                                if (mdx * mdx + mdy * mdy < 16.0) {
+                                    worker.stuck_timer += dt;
+                                } else {
+                                    worker.stuck_timer = 0;
+                                    worker.last_x = unit.x;
+                                    worker.last_y = unit.y;
+                                }
+                                if ((unit.isIdle() and unit.waypoint_count == 0) or worker.stuck_timer >= 3.5) {
+                                    worker.stuck_timer = 0;
+                                    unit.moveToPath(&state.nav_grid, pile.x, pile.y, false);
+                                }
                             }
                         } else {
                             worker.reset();
@@ -2655,8 +2677,20 @@ fn updateWorkers(state: *MainState, dt: f32) void {
                                 } else {
                                     worker.reset();
                                 }
-                            } else if (unit.isIdle() and unit.waypoint_count == 0) {
-                                unit.moveToPath(&state.nav_grid, center_x, center_y, false);
+                            } else {
+                                const mdx = unit.x - worker.last_x;
+                                const mdy = unit.y - worker.last_y;
+                                if (mdx * mdx + mdy * mdy < 16.0) {
+                                    worker.stuck_timer += dt;
+                                } else {
+                                    worker.stuck_timer = 0;
+                                    worker.last_x = unit.x;
+                                    worker.last_y = unit.y;
+                                }
+                                if ((unit.isIdle() and unit.waypoint_count == 0) or worker.stuck_timer >= 3.5) {
+                                    worker.stuck_timer = 0;
+                                    unit.moveToPath(&state.nav_grid, center_x, center_y, false);
+                                }
                             }
                         } else {
                             worker.reset();

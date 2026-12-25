@@ -26,6 +26,8 @@ pub const AIController = struct {
     oil_timer: f32,
     max_army: usize,
     build_step: u32,
+    armor_upgraded: bool,
+    weapon_upgraded: bool,
     last_attack_target_x: f32,
     last_attack_target_y: f32,
 
@@ -47,6 +49,8 @@ pub const AIController = struct {
                 .oil_timer = 32.0,
                 .max_army = 6,
                 .build_step = 0,
+                .armor_upgraded = false,
+                .weapon_upgraded = false,
                 .last_attack_target_x = 0,
                 .last_attack_target_y = 0,
             },
@@ -62,6 +66,8 @@ pub const AIController = struct {
                 .oil_timer = 22.0,
                 .max_army = 10,
                 .build_step = 0,
+                .armor_upgraded = false,
+                .weapon_upgraded = false,
                 .last_attack_target_x = 0,
                 .last_attack_target_y = 0,
             },
@@ -77,6 +83,8 @@ pub const AIController = struct {
                 .oil_timer = 15.0,
                 .max_army = 15,
                 .build_step = 0,
+                .armor_upgraded = false,
+                .weapon_upgraded = false,
                 .last_attack_target_x = 0,
                 .last_attack_target_y = 0,
             },
@@ -358,6 +366,30 @@ pub const AIController = struct {
                     ai_money.* -= w_cost;
                     self.state = .Producing;
                     return;
+                }
+            }
+        }
+
+        // Normal & Hard AI invest surplus credits into War Factory Armor & Weapon upgrades!
+        if (self.difficulty != .Easy and factory_idx != null) {
+            if (!self.armor_upgraded and ai_money.* >= types.ARMOR_UPGRADE_COST + 1200) {
+                ai_money.* -= types.ARMOR_UPGRADE_COST;
+                self.armor_upgraded = true;
+                for (unit_manager.getUnits()) |*u| {
+                    if (u.is_alive and u.faction == self.faction) {
+                        const bonus = u.max_health * 0.25;
+                        u.max_health += bonus;
+                        u.health += bonus;
+                    }
+                }
+            } else if (!self.weapon_upgraded and ai_money.* >= types.WEAPON_UPGRADE_COST + 1400) {
+                ai_money.* -= types.WEAPON_UPGRADE_COST;
+                self.weapon_upgraded = true;
+                for (unit_manager.getUnits()) |*u| {
+                    if (u.is_alive and u.faction == self.faction and u.damage > 0) {
+                        u.base_damage *= 1.25;
+                        u.damage *= 1.25;
+                    }
                 }
             }
         }
@@ -670,4 +702,31 @@ test "AI avoids river obstacles when building and dispatches units to capture Oi
     // Tank should have been dispatched toward the neutral Oil Derrick!
     try std.testing.expect(um.units[tank_idx].attack_move);
     try std.testing.expectApproxEqAbs(@as(f32, 1140.0), um.units[tank_idx].attack_move_x, 1.0);
+}
+
+test "Hard AI researches Armor and Weapon upgrades when surplus credits allow" {
+    var ai = AIController.initWithDifficulty(.China, .Hard);
+    var um = units.UnitManager.init();
+    var bm = buildings.BuildingManager.init();
+    var pq = buildings.ProductionQueue.init();
+    var money: i32 = 5000;
+
+    _ = bm.addBuilding(buildings.Building.create(1500, 1000, .CommandCenter, .China));
+    _ = bm.addBuilding(buildings.Building.create(1400, 1000, .PowerPlant, .China));
+    _ = bm.addBuilding(buildings.Building.create(1400, 900, .SupplyCenter, .China));
+    _ = bm.addBuilding(buildings.Building.create(1300, 1000, .Barracks, .China));
+    _ = bm.addBuilding(buildings.Building.create(1500, 880, .WarFactory, .China));
+    _ = um.addUnit(units.Unit.create(1450, 1060, .China, .Worker));
+    const tank_idx = um.addUnit(units.Unit.create(1420, 1060, .China, .Battlemaster)).?;
+    const orig_hp = um.units[tank_idx].max_health;
+    const orig_dmg = um.units[tank_idx].damage;
+
+    ai.update(2.0, &um, &bm, &pq, &money);
+    try std.testing.expect(ai.armor_upgraded);
+    try std.testing.expectApproxEqAbs(orig_hp * 1.25, um.units[tank_idx].max_health, 0.5);
+
+    pq.count = 0; // Allow next think cycle
+    ai.update(2.0, &um, &bm, &pq, &money);
+    try std.testing.expect(ai.weapon_upgraded);
+    try std.testing.expectApproxEqAbs(orig_dmg * 1.25, um.units[tank_idx].damage, 0.5);
 }

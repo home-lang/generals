@@ -102,6 +102,9 @@ pub const WorkerData = struct {
     max_carry: i32,
     harvest_timer: f32,
     harvest_time: f32, // Time to harvest one load
+    stuck_timer: f32,
+    last_x: f32,
+    last_y: f32,
 
     pub fn init() WorkerData {
         return WorkerData{
@@ -114,6 +117,9 @@ pub const WorkerData = struct {
             .max_carry = 300, // Amount carried per trip
             .harvest_timer = 0,
             .harvest_time = 3.0, // 3 seconds to harvest
+            .stuck_timer = 0,
+            .last_x = 0,
+            .last_y = 0,
         };
     }
 
@@ -131,6 +137,7 @@ pub const WorkerData = struct {
         self.target_site_y = 0;
         self.carried_resources = 0;
         self.harvest_timer = 0;
+        self.stuck_timer = 0;
     }
 };
 
