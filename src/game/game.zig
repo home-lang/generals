@@ -118,6 +118,68 @@ test "end-to-end skirmish simulation stays bounded and free of NaNs" {
     }
 }
 
+test "end-to-end Twin Rivers simulation keeps buildings and crates clear of river water" {
+    const std = @import("std");
+    var gs = GameState.init();
+    gs.startSkirmishWithFaction(.USA);
+    var cs = CombatSystem.init();
+    var cm = CrateManager.init();
+    var dm = OilDerrickManager.init();
+    dm.addDerrick(740, 210);
+    dm.addDerrick(1140, 1180);
+    var ai0 = AIController.initWithDifficulty(.China, .Hard);
+    var ai1 = AIController.initWithDifficulty(.GLA, .Hard);
+    var pq0 = ProductionQueue.init();
+    var pq1 = ProductionQueue.init();
+    var m = [2]i32{ 3500, 3500 };
+    var grid = NavGrid.buildFromMapAndBuildings(.TwinRivers, &gs.building_manager);
+
+    // Route USA army across the river via A* nav grid
+    for (gs.unit_manager.getUnits()) |*u| {
+        if (u.faction == .USA) u.moveToPath(&grid, 1450, 950, true);
+    }
+
+    var obs_buf: [MAX_BUILDINGS + 12]units.ObstacleRect = undefined;
+    var tick: usize = 0;
+    while (tick < 450) : (tick += 1) {
+        for (gs.unit_manager.getUnits()) |*u| u.update(0.1);
+        gs.unit_manager.resolveSeparation(0.1);
+        var obs_n: usize = 0;
+        for (gs.building_manager.getBuildings()) |b| {
+            if (!b.is_alive) continue;
+            obs_buf[obs_n] = .{ .x = b.x, .y = b.y, .width = b.width, .height = b.height };
+            obs_n += 1;
+        }
+        for (maps.getMapObstacles(.TwinRivers)) |mo| {
+            obs_buf[obs_n] = mo.toRect();
+            obs_n += 1;
+        }
+        gs.unit_manager.resolveObstacleCollisions(obs_buf[0..obs_n]);
+        cs.stepWithNav(&gs.unit_manager, &gs.building_manager, 0.1, .USA, &grid);
+        const b0 = ai0.updateWithContext(0.1, .TwinRivers, &gs.unit_manager, &gs.building_manager, &pq0, &m[0], &grid, &dm);
+        const b1 = ai1.updateWithContext(0.1, .TwinRivers, &gs.unit_manager, &gs.building_manager, &pq1, &m[1], &grid, &dm);
+        if (b0 or b1) {
+            grid = NavGrid.buildFromMapAndBuildings(.TwinRivers, &gs.building_manager);
+        }
+        _ = dm.update(0.1, &gs.unit_manager, .USA, &gs.player_money, .{ .China, .GLA }, &m);
+        _ = cm.updateWithMap(0.1, .TwinRivers, &gs.unit_manager, .USA, &gs.player_money, .{ .China, .GLA }, &m);
+    }
+
+    for (gs.unit_manager.getUnits()) |u| {
+        try std.testing.expect(!std.math.isNan(u.x) and !std.math.isNan(u.y));
+        try std.testing.expect(u.x >= 0 and u.x <= WORLD_WIDTH);
+        try std.testing.expect(u.y >= 0 and u.y <= WORLD_HEIGHT);
+    }
+    for (gs.building_manager.getBuildings()) |b| {
+        if (!b.is_alive) continue;
+        try std.testing.expect(!maps.overlapsMapObstacle(.TwinRivers, b.x, b.y, b.width, b.height, 0));
+    }
+    for (cm.crates[0..cm.count]) |c| {
+        if (!c.is_active) continue;
+        try std.testing.expect(!maps.overlapsMapObstacle(.TwinRivers, c.x - 12, c.y - 12, 24, 24, 0));
+    }
+}
+
 test {
     _ = types;
     _ = units;
