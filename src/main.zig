@@ -2879,6 +2879,9 @@ fn renderGame(renderer: *SpriteRenderer, state: *const MainState) void {
     // Buildings (with fog check)
     renderBuildings(renderer, &ctx, state);
 
+    // Tactical command path lines for selected units (shows A* waypoints & focus-fire targets!)
+    renderSelectedCommandPaths(renderer, &ctx, state);
+
     // Units (with fog check)
     renderUnits(renderer, &ctx, state);
 
@@ -3681,6 +3684,74 @@ fn renderBuildings(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const
     }
 }
 
+fn renderSelectedCommandPaths(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
+    if (state.selected_unit_count == 0) return;
+
+    for (state.selected_units[0..state.selected_unit_count]) |u_idx| {
+        const unit = state.game_state.unit_manager.getUnitConst(u_idx) orelse continue;
+        if (!unit.is_alive) continue;
+
+        const is_forced_u = unit.forced_target_unit != null;
+        const is_forced_b = unit.forced_target_building != null;
+        const is_attack = unit.attack_move or is_forced_u or is_forced_b;
+
+        const r: f32 = if (is_attack) 1.0 else 0.18;
+        const g: f32 = if (is_attack) 0.28 else 0.95;
+        const b: f32 = if (is_attack) 0.2 else 0.42;
+
+        // If focus-firing a live enemy unit/building, draw line to it
+        if (unit.forced_target_unit) |ftu| {
+            if (state.game_state.unit_manager.getUnitConst(ftu)) |target| {
+                if (target.is_alive) {
+                    const ux = state.worldToScreenX(unit.x);
+                    const uy = state.worldToScreenY(unit.y);
+                    const tx = state.worldToScreenX(target.x);
+                    const ty = state.worldToScreenY(target.y);
+                    sprite_renderer_draw_line(renderer, ctx, ux, uy, tx, ty, 1.8, r, g, b, 0.55);
+                    sprite_renderer_draw_selection_circle(renderer, ctx, tx, ty, target.size * 0.65, r, g, b, 0.65);
+                    continue;
+                }
+            }
+        }
+        if (unit.forced_target_building) |ftb| {
+            if (state.game_state.building_manager.getBuildingConst(ftb)) |tb| {
+                if (tb.is_alive) {
+                    const ux = state.worldToScreenX(unit.x);
+                    const uy = state.worldToScreenY(unit.y);
+                    const tx = state.worldToScreenX(tb.centerX());
+                    const ty = state.worldToScreenY(tb.centerY());
+                    sprite_renderer_draw_line(renderer, ctx, ux, uy, tx, ty, 1.8, r, g, b, 0.55);
+                    sprite_renderer_draw_selection_circle(renderer, ctx, tx, ty, 24.0, r, g, b, 0.65);
+                    continue;
+                }
+            }
+        }
+
+        if (unit.isIdle() and unit.waypoint_count == 0) continue;
+
+        var prev_x = state.worldToScreenX(unit.x);
+        var prev_y = state.worldToScreenY(unit.y);
+        const cur_tx = state.worldToScreenX(unit.target_x);
+        const cur_ty = state.worldToScreenY(unit.target_y);
+        sprite_renderer_draw_line(renderer, ctx, prev_x, prev_y, cur_tx, cur_ty, 1.6, r, g, b, 0.48);
+        prev_x = cur_tx;
+        prev_y = cur_ty;
+
+        if (unit.waypoint_count > 0) {
+            var wi: usize = @as(usize, unit.waypoint_idx) + 1;
+            while (wi < unit.waypoint_count) : (wi += 1) {
+                const wx = state.worldToScreenX(unit.waypoints[wi][0]);
+                const wy = state.worldToScreenY(unit.waypoints[wi][1]);
+                sprite_renderer_draw_line(renderer, ctx, prev_x, prev_y, wx, wy, 1.6, r, g, b, 0.42);
+                sprite_renderer_draw_filled_circle(renderer, ctx, wx, wy, 2.5, r, g, b, 0.55);
+                prev_x = wx;
+                prev_y = wy;
+            }
+        }
+        sprite_renderer_draw_filled_circle(renderer, ctx, prev_x, prev_y, 3.5, r, g, b, 0.72);
+    }
+}
+
 fn renderUnits(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
     for (state.game_state.unit_manager.units[0..state.game_state.unit_manager.count], 0..) |unit, unit_idx| {
         if (!unit.is_alive) continue;
@@ -4276,15 +4347,44 @@ fn renderMinimap(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
         drawTextCentered(renderer, ctx, mx + mw * 0.5, my - 22, "! JUMP TO ALERT !", 1.25, 1.0, 0.96, 0.92, 1.0);
     }
 
-    // Frame & desert terrain background
+    // Frame & map-themed terrain background
     sprite_renderer_draw_rect(renderer, ctx, mx - 2, my - 2, mw + 4, mh + 4, 0.45, 0.48, 0.55, 0.95);
     sprite_renderer_draw_rect(renderer, ctx, mx, my, mw, mh, 0.05, 0.08, 0.06, 0.98);
-    sprite_renderer_draw_rect(renderer, ctx, mx + 5, my + 5, mw - 10, mh - 10, 0.42, 0.38, 0.26, 1.0);
+    const bg_col: RGB = switch (state.current_map) {
+        .DesertFury => .{ .r = 0.44, .g = 0.39, .b = 0.27 },
+        .TwinRivers => .{ .r = 0.25, .g = 0.38, .b = 0.22 },
+        .UrbanFortress => .{ .r = 0.31, .g = 0.32, .b = 0.35 },
+    };
+    sprite_renderer_draw_rect(renderer, ctx, mx + 5, my + 5, mw - 10, mh - 10, bg_col.r, bg_col.g, bg_col.b, 1.0);
 
     const inner_w = mw - 10;
     const inner_h = mh - 10;
     const scale_x = inner_w / game.WORLD_WIDTH;
     const scale_y = inner_h / game.WORLD_HEIGHT;
+
+    // Map-specific terrain features on minimap (rivers, bridges, avenues, mesas!)
+    if (state.current_map == .UrbanFortress) {
+        sprite_renderer_draw_rect(renderer, ctx, mx + 5, my + 5 + 640 * scale_y, inner_w, 84 * scale_y, 0.2, 0.21, 0.23, 0.9);
+        sprite_renderer_draw_rect(renderer, ctx, mx + 5 + 940 * scale_x, my + 5, 84 * scale_x, inner_h, 0.2, 0.21, 0.23, 0.9);
+    }
+    for (game.maps.getMapObstacles(state.current_map)) |obs| {
+        const ox = mx + 5 + obs.x * scale_x;
+        const oy = my + 5 + obs.y * scale_y;
+        const ow = @max(2.0, obs.width * scale_x);
+        const oh = @max(2.0, obs.height * scale_y);
+        const ocol: RGB = switch (obs.kind) {
+            .DeepWater => .{ .r = 0.14, .g = 0.46, .b = 0.76 },
+            .RockMesa => .{ .r = 0.56, .g = 0.44, .b = 0.29 },
+            .CityBlock => .{ .r = 0.44, .g = 0.46, .b = 0.5 },
+        };
+        sprite_renderer_draw_rect(renderer, ctx, ox, oy, ow, oh, ocol.r, ocol.g, ocol.b, 0.95);
+    }
+    if (state.current_map == .TwinRivers) {
+        const bridges = [_][4]f32{ .{ 895, 255, 130, 70 }, .{ 888, 645, 130, 80 }, .{ 915, 1035, 130, 70 } };
+        for (bridges) |br| {
+            sprite_renderer_draw_rect(renderer, ctx, mx + 5 + br[0] * scale_x, my + 5 + br[1] * scale_y, br[2] * scale_x, br[3] * scale_y, 0.68, 0.65, 0.52, 0.95);
+        }
+    }
 
     // Minimap fog overlay (coarse 2x2 tile sampling for crispness + speed)
     if (state.fog_enabled) {
@@ -4424,7 +4524,7 @@ fn renderBuildButtons(renderer: *SpriteRenderer, ctx: *RenderContext, state: *co
 
                     if (hovered) {
                         const uname = game.types.getUnitName(ut, state.game_state.player_faction);
-                        tooltip_text = std.fmt.bufPrint(&tooltip_buf, "{s} | COST ${d} | HP {d:.0} | DMG {d:.0}", .{ uname, stats.cost, stats.health, stats.damage }) catch uname;
+                        tooltip_text = std.fmt.bufPrint(&tooltip_buf, "{s} | ${d} | HP {d:.0} | DMG {d:.0} | SHIFT+CLK: 5X", .{ uname, stats.cost, stats.health, stats.damage }) catch uname;
                     }
                 }
             } else if (building.building_type == .WarFactory) {
@@ -4464,7 +4564,7 @@ fn renderBuildButtons(renderer: *SpriteRenderer, ctx: *RenderContext, state: *co
                     drawTextCentered(renderer, ctx, btn_x + 32, btn_y + 64, cstr, 1.15, if (can_afford) 0.96 else 0.9, if (can_afford) 0.84 else 0.25, 0.15, 1.0);
 
                     if (hovered) {
-                        tooltip_text = std.fmt.bufPrint(&tooltip_buf, "{s} | COST ${d} | HP {d:.0} | DMG {d:.0}", .{ uname, stats.cost, stats.health, stats.damage }) catch uname;
+                        tooltip_text = std.fmt.bufPrint(&tooltip_buf, "{s} | ${d} | HP {d:.0} | DMG {d:.0} | SHIFT+CLK: 5X", .{ uname, stats.cost, stats.health, stats.damage }) catch uname;
                     }
                 }
                 // Slots 4 & 5: Faction Tech Upgrades (Armor +25% HP, Weapons +25% DMG)!
