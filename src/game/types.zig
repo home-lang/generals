@@ -5,6 +5,34 @@ const std = @import("std");
 pub const WORLD_WIDTH: f32 = 2000.0;
 pub const WORLD_HEIGHT: f32 = 1400.0;
 
+pub const MatchMode = enum {
+    Duel1v1,
+    FreeForAll,
+    Team2v1,
+
+    pub fn label(self: MatchMode) []const u8 {
+        return switch (self) {
+            .Duel1v1 => "1V1 DUEL",
+            .FreeForAll => "1V1V1 FFA",
+            .Team2v1 => "1V2 TEAM",
+        };
+    }
+
+    pub fn enemyCount(self: MatchMode) u8 {
+        return if (self == .Duel1v1) 1 else 2;
+    }
+
+    pub fn aiAllied(self: MatchMode) bool {
+        return self == .Team2v1;
+    }
+};
+
+pub fn areEnemies(a: Faction, b: Faction, player_faction: Faction, ai_allied: bool) bool {
+    if (a == b) return false;
+    if (ai_allied and a != player_faction and b != player_faction) return false;
+    return true;
+}
+
 pub const Difficulty = enum {
     Easy,
     Normal,
@@ -215,4 +243,8 @@ test "building stats are positive and consistent" {
     try std.testing.expect(pp.power > 0);
     const dt = getBuildingStats(.DefenseTurret);
     try std.testing.expect(dt.power < 0 and dt.cost > 0);
+    // Alliance helper checks
+    try std.testing.expect(areEnemies(.China, .GLA, .USA, false));
+    try std.testing.expect(!areEnemies(.China, .GLA, .USA, true));
+    try std.testing.expect(areEnemies(.China, .USA, .USA, true));
 }

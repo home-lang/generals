@@ -20,6 +20,7 @@ pub const prefs = @import("prefs.zig");
 // Re-export commonly used types at top level
 pub const WORLD_WIDTH = types.WORLD_WIDTH;
 pub const WORLD_HEIGHT = types.WORLD_HEIGHT;
+pub const MatchMode = types.MatchMode;
 pub const Difficulty = types.Difficulty;
 pub const MapType = types.MapType;
 pub const Faction = types.Faction;

@@ -153,6 +153,18 @@ pub const CombatSystem = struct {
         player_faction: types.Faction,
         nav_grid: ?*const pathing.NavGrid,
     ) void {
+        self.stepWithOptions(unit_manager, building_manager, dt, player_faction, nav_grid, false);
+    }
+
+    pub fn stepWithOptions(
+        self: *CombatSystem,
+        unit_manager: *units.UnitManager,
+        building_manager: *buildings.BuildingManager,
+        dt: f32,
+        player_faction: types.Faction,
+        nav_grid: ?*const pathing.NavGrid,
+        ai_allied: bool,
+    ) void {
         self.clearEvents();
         const all_units = unit_manager.getUnits();
         const all_buildings = building_manager.getBuildings();
@@ -169,7 +181,7 @@ pub const CombatSystem = struct {
                 }
             } else if (unit.unit_type == .Paladin and unit.pdl_timer <= 0) {
                 for (self.projectiles[0..self.projectile_count]) |*p| {
-                    if (!p.is_active or p.faction == unit.faction or p.kind != .Rocket) continue;
+                    if (!p.is_active or !types.areEnemies(p.faction, unit.faction, player_faction, ai_allied) or p.kind != .Rocket) continue;
                     const dx = p.x - unit.x;
                     const dy = p.y - unit.y;
                     if (dx * dx + dy * dy <= 115.0 * 115.0) {
@@ -196,12 +208,12 @@ pub const CombatSystem = struct {
 
             // Validate forced targets
             if (unit.forced_target_unit) |ftu| {
-                if (ftu >= all_units.len or !all_units[ftu].is_alive or all_units[ftu].faction == unit.faction) {
+                if (ftu >= all_units.len or !all_units[ftu].is_alive or !types.areEnemies(all_units[ftu].faction, unit.faction, player_faction, ai_allied)) {
                     unit.forced_target_unit = null;
                 }
             }
             if (unit.forced_target_building) |ftb| {
-                if (ftb >= all_buildings.len or !all_buildings[ftb].is_alive or all_buildings[ftb].faction == unit.faction) {
+                if (ftb >= all_buildings.len or !all_buildings[ftb].is_alive or !types.areEnemies(all_buildings[ftb].faction, unit.faction, player_faction, ai_allied)) {
                     unit.forced_target_building = null;
                 }
             }
@@ -255,7 +267,7 @@ pub const CombatSystem = struct {
             var best_unit_dist: f32 = unit.attack_range;
             var best_is_armed = false;
             for (all_units, 0..) |*other, j| {
-                if (i == j or !other.is_alive or other.faction == unit.faction) continue;
+                if (i == j or !other.is_alive or !types.areEnemies(other.faction, unit.faction, player_faction, ai_allied)) continue;
                 const d = unit.distanceTo(other);
                 if (d >= unit.attack_range) continue;
                 const armed = other.damage > 0;
@@ -285,7 +297,7 @@ pub const CombatSystem = struct {
             var best_bld_dist: f32 = unit.attack_range;
             var best_is_turret = false;
             for (all_buildings, 0..) |*bld, b_idx| {
-                if (!bld.is_alive or bld.faction == unit.faction) continue;
+                if (!bld.is_alive or !types.areEnemies(bld.faction, unit.faction, player_faction, ai_allied)) continue;
                 const d = bld.distanceToPoint(unit.x, unit.y);
                 if (d >= unit.attack_range) continue;
                 const is_turret = bld.building_type == .DefenseTurret;
@@ -314,7 +326,7 @@ pub const CombatSystem = struct {
                 var sight_enemy: ?usize = null;
                 var sight_dist: f32 = unit.vision_range;
                 for (all_units, 0..) |*other, j| {
-                    if (!other.is_alive or other.faction == unit.faction) continue;
+                    if (!other.is_alive or !types.areEnemies(other.faction, unit.faction, player_faction, ai_allied)) continue;
                     const d = unit.distanceTo(other);
                     if (d < sight_dist) {
                         if (nav_grid) |grid| {
@@ -340,7 +352,7 @@ pub const CombatSystem = struct {
                 var guard_target: ?usize = null;
                 var guard_dist: f32 = guard_range;
                 for (all_units, 0..) |*other, j| {
-                    if (!other.is_alive or other.faction == unit.faction) continue;
+                    if (!other.is_alive or !types.areEnemies(other.faction, unit.faction, player_faction, ai_allied)) continue;
                     const d = unit.distanceTo(other);
                     if (d < guard_dist) {
                         if (nav_grid) |grid| {
@@ -385,7 +397,7 @@ pub const CombatSystem = struct {
             var best_target: ?usize = null;
             var best_dist: f32 = turret_range;
             for (all_units, 0..) |*other, j| {
-                if (!other.is_alive or other.faction == bld.faction) continue;
+                if (!other.is_alive or !types.areEnemies(other.faction, bld.faction, player_faction, ai_allied)) continue;
                 const d = other.distanceToPoint(cx, cy);
                 if (d < best_dist) {
                     best_dist = d;
@@ -436,7 +448,7 @@ pub const CombatSystem = struct {
         }
 
         // 3. Update projectiles & resolve hits
-        self.updateProjectiles(unit_manager, building_manager, dt, player_faction);
+        self.updateProjectiles(unit_manager, building_manager, dt, player_faction, ai_allied);
     }
 
     fn fireUnitAtUnit(self: *CombatSystem, unit: *units.Unit, unit_idx: usize, target: *const units.Unit, target_idx: usize) void {
@@ -511,6 +523,7 @@ pub const CombatSystem = struct {
         building_manager: *buildings.BuildingManager,
         dt: f32,
         player_faction: types.Faction,
+        ai_allied: bool,
     ) void {
         var idx: usize = 0;
         while (idx < self.projectile_count) {
@@ -548,7 +561,7 @@ pub const CombatSystem = struct {
                 // Impact!
                 p.x = p.target_x;
                 p.y = p.target_y;
-                self.applyImpact(p, unit_manager, building_manager, player_faction);
+                self.applyImpact(p, unit_manager, building_manager, player_faction, ai_allied);
                 self.removeProjectile(idx);
                 continue;
             } else {
@@ -592,10 +605,11 @@ pub const CombatSystem = struct {
         unit_manager: *units.UnitManager,
         building_manager: *buildings.BuildingManager,
         player_faction: types.Faction,
+        ai_allied: bool,
     ) void {
         if (p.target_unit_idx) |t_idx| {
             if (unit_manager.getUnit(t_idx)) |target| {
-                if (target.is_alive and target.faction != p.faction) {
+                if (target.is_alive and types.areEnemies(target.faction, p.faction, player_faction, ai_allied)) {
                     const died = target.takeDamage(p.damage);
                     if (died) {
                         self.emitEvent(.{ .kind = .UnitDestroyed, .x = target.x, .y = target.y, .radius = target.size * 1.15, .faction = target.faction });
@@ -607,7 +621,7 @@ pub const CombatSystem = struct {
             }
         } else if (p.target_building_idx) |b_idx| {
             if (building_manager.getBuilding(b_idx)) |bld| {
-                if (bld.is_alive and bld.faction != p.faction) {
+                if (bld.is_alive and types.areEnemies(bld.faction, p.faction, player_faction, ai_allied)) {
                     if (bld.faction == player_faction) {
                         self.emitEvent(.{ .kind = .BaseUnderAttack, .x = bld.centerX(), .y = bld.centerY(), .radius = 30, .faction = bld.faction });
                     }
@@ -631,7 +645,7 @@ pub const CombatSystem = struct {
         // Splash damage to nearby enemy units (also awards veterancy & salvage on kills!)
         if (p.splash_radius > 0) {
             for (unit_manager.getUnits(), 0..) |*u, u_idx| {
-                if (!u.is_alive or u.faction == p.faction) continue;
+                if (!u.is_alive or !types.areEnemies(u.faction, p.faction, player_faction, ai_allied)) continue;
                 if (p.target_unit_idx != null and p.target_unit_idx.? == u_idx) continue;
                 const d = u.distanceToPoint(p.x, p.y);
                 if (d <= p.splash_radius) {
@@ -799,4 +813,24 @@ test "smart targeting prioritizes armed threats over workers and defense turrets
 
     cs.step(&um, &bm, 0.05, .USA);
     try std.testing.expectEqual(@as(?usize, turret_idx), um.units[tank_idx].target_building);
+}
+
+test "Team2v1 alliance prevents AI factions from firing on each other while engaging player" {
+    var cs = CombatSystem.init();
+    var um = units.UnitManager.init();
+    var bm = buildings.BuildingManager.init();
+
+    const chi_idx = um.addUnit(units.Unit.create(200, 200, .China, .Battlemaster)).?;
+    const gla_idx = um.addUnit(units.Unit.create(260, 200, .GLA, .Scorpion)).?;
+
+    // With ai_allied=true and player=USA, China & GLA must NOT shoot each other!
+    cs.stepWithOptions(&um, &bm, 0.05, .USA, null, true);
+    try std.testing.expectEqual(@as(usize, 0), cs.projectile_count);
+    _ = gla_idx;
+
+    // Adding a USA unit in range causes both allied AIs to fire at USA!
+    const usa_idx = um.addUnit(units.Unit.create(230, 250, .USA, .Crusader)).?;
+    cs.stepWithOptions(&um, &bm, 0.05, .USA, null, true);
+    try std.testing.expect(cs.projectile_count >= 2);
+    try std.testing.expectEqual(@as(?usize, usa_idx), um.units[chi_idx].target_unit);
 }

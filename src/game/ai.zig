@@ -28,6 +28,7 @@ pub const AIController = struct {
     build_step: u32,
     wave_count: u32,
     preferred_target_faction: ?types.Faction,
+    allied_mode: bool,
     armor_upgraded: bool,
     weapon_upgraded: bool,
     last_attack_target_x: f32,
@@ -53,6 +54,7 @@ pub const AIController = struct {
                 .build_step = 0,
                 .wave_count = 0,
                 .preferred_target_faction = null,
+                .allied_mode = false,
                 .armor_upgraded = false,
                 .weapon_upgraded = false,
                 .last_attack_target_x = 0,
@@ -72,6 +74,7 @@ pub const AIController = struct {
                 .build_step = 0,
                 .wave_count = 0,
                 .preferred_target_faction = null,
+                .allied_mode = false,
                 .armor_upgraded = false,
                 .weapon_upgraded = false,
                 .last_attack_target_x = 0,
@@ -91,6 +94,7 @@ pub const AIController = struct {
                 .build_step = 0,
                 .wave_count = 0,
                 .preferred_target_faction = null,
+                .allied_mode = false,
                 .armor_upgraded = false,
                 .weapon_upgraded = false,
                 .last_attack_target_x = 0,
@@ -467,15 +471,16 @@ pub const AIController = struct {
     ) void {
         const base = self.getBaseCenter(building_manager);
 
-        // Find target: alternate between preferred faction (player) and nearest rival in FFA so player always sees action!
+        // Find target: in 1v2 Allied Team mode ONLY attack player; in FFA alternate between player and nearest rival!
         self.wave_count +%= 1;
-        const focus_preferred = self.preferred_target_faction != null and (self.wave_count % 2 == 1);
+        const focus_preferred = self.preferred_target_faction != null and (self.allied_mode or (self.wave_count % 2 == 1));
+        const pf = self.preferred_target_faction orelse self.faction;
         var found_target = false;
         var target_x: f32 = types.WORLD_WIDTH * 0.5;
         var target_y: f32 = types.WORLD_HEIGHT * 0.5;
         var best_dist: f32 = 1e9;
 
-        // Priority 0: On odd waves in FFA, prioritize preferred_target_faction (player) Command Center/base!
+        // Priority 0: Target preferred_target_faction (player) Command Center/base
         if (focus_preferred) {
             const pref = self.preferred_target_faction.?;
             for (building_manager.buildings[0..building_manager.count]) |b| {
@@ -496,7 +501,7 @@ pub const AIController = struct {
         // Priority 1: Nearest enemy Command Center
         if (!found_target) {
             for (building_manager.buildings[0..building_manager.count]) |b| {
-                if (!b.is_alive or b.faction == self.faction or b.building_type != .CommandCenter) continue;
+                if (!b.is_alive or !types.areEnemies(b.faction, self.faction, pf, self.allied_mode) or b.building_type != .CommandCenter) continue;
                 const dx = b.centerX() - base.x;
                 const dy = b.centerY() - base.y;
                 const d = dx * dx + dy * dy;
@@ -512,7 +517,7 @@ pub const AIController = struct {
         // Priority 2: Any enemy building
         if (!found_target) {
             for (building_manager.buildings[0..building_manager.count]) |b| {
-                if (!b.is_alive or b.faction == self.faction) continue;
+                if (!b.is_alive or !types.areEnemies(b.faction, self.faction, pf, self.allied_mode)) continue;
                 const dx = b.centerX() - base.x;
                 const dy = b.centerY() - base.y;
                 const d = dx * dx + dy * dy;
@@ -528,7 +533,7 @@ pub const AIController = struct {
         // Priority 3: Nearest enemy unit
         if (!found_target) {
             for (unit_manager.units[0..unit_manager.count]) |u| {
-                if (!u.is_alive or u.faction == self.faction) continue;
+                if (!u.is_alive or !types.areEnemies(u.faction, self.faction, pf, self.allied_mode)) continue;
                 const dx = u.x - base.x;
                 const dy = u.y - base.y;
                 const d = dx * dx + dy * dy;
@@ -626,10 +631,11 @@ pub const AIController = struct {
         var under_attack = false;
         const defense_radius_sq: f32 = 340.0 * 340.0;
 
+        const pf = self.preferred_target_faction orelse self.faction;
         outer: for (building_manager.buildings[0..building_manager.count]) |b| {
             if (!b.is_alive or b.faction != self.faction) continue;
             for (unit_manager.units[0..unit_manager.count]) |enemy| {
-                if (!enemy.is_alive or enemy.faction == self.faction) continue;
+                if (!enemy.is_alive or !types.areEnemies(enemy.faction, self.faction, pf, self.allied_mode)) continue;
                 const dx = enemy.x - b.centerX();
                 const dy = enemy.y - b.centerY();
                 if (dx * dx + dy * dy <= defense_radius_sq) {
