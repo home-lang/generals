@@ -277,7 +277,7 @@ typedef struct {
         @"\n"
         @"Control Groups & Generals Powers:\n"
         @"  Ctrl+1-9 or Option+1-9 - Assign group | 1-9 - Recall (2x to center)\n"
-        @"  V - Spy Satellite Recon | B - Faction Superweapon Strike\n"
+        @"  V - Spy Satellite | U - Emergency Repair | B - Faction Superweapon Strike\n"
         @"\n"
         @"Buildings & Game:\n"
         @"  F1/F2/F3/F4 - Select HQ / Barracks / War Factory / Supply Center (2x centers)\n"
