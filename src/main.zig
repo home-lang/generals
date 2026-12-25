@@ -554,6 +554,10 @@ const MainState = struct {
     match_time: f32,
     units_trained: u32,
     enemies_destroyed: u32,
+    units_lost: u32,
+    flank_hits: u32,
+    kill_streak: u32,
+    streak_timer: f32,
     buildings_destroyed: u32,
     total_earned: i32,
     new_record_set: bool,
@@ -676,6 +680,10 @@ const MainState = struct {
             .match_time = 0,
             .units_trained = 0,
             .enemies_destroyed = 0,
+            .units_lost = 0,
+            .flank_hits = 0,
+            .kill_streak = 0,
+            .streak_timer = 0,
             .buildings_destroyed = 0,
             .total_earned = 0,
             .new_record_set = false,
@@ -839,6 +847,10 @@ const MainState = struct {
         self.match_time = 0;
         self.units_trained = 0;
         self.enemies_destroyed = 0;
+        self.units_lost = 0;
+        self.flank_hits = 0;
+        self.kill_streak = 0;
+        self.streak_timer = 0;
         self.buildings_destroyed = 0;
         self.total_earned = 0;
         self.new_record_set = false;
@@ -3259,6 +3271,10 @@ fn updateConstruction(state: *MainState, dt: f32) void {
 }
 
 fn processCombat(state: *MainState, dt: f32) void {
+    if (state.streak_timer > 0) {
+        state.streak_timer = @max(0.0, state.streak_timer - dt);
+        if (state.streak_timer == 0) state.kill_streak = 0;
+    }
     state.combat_system.stepWithOptions(
         &state.game_state.unit_manager,
         &state.game_state.building_manager,
@@ -3289,6 +3305,9 @@ fn processCombat(state: *MainState, dt: f32) void {
                 if (visible) state.spawnExplosionBurst(ev.x, ev.y, 4);
             },
             .FlankHit => {
+                if (ev.faction == state.game_state.player_faction) {
+                    state.flank_hits += 1;
+                }
                 if (visible) {
                     state.addFloatingText(ev.x, ev.y - 16, "FLANK!", 1.0, 0.72, 0.18);
                     for (0..6) |_| {
@@ -3306,10 +3325,20 @@ fn processCombat(state: *MainState, dt: f32) void {
                     playAudioCue(.Explosion, state.game_state.player_faction);
                 }
                 if (ev.faction == state.game_state.player_faction) {
+                    state.units_lost += 1;
                     playAudioCue(.UnitLost, state.game_state.player_faction);
                     state.triggerMinimapPing(ev.x, ev.y);
                 } else {
                     state.enemies_destroyed += 1;
+                    state.kill_streak += 1;
+                    state.streak_timer = 4.0;
+                    if (state.kill_streak == 2) {
+                        state.addFloatingText(ev.x, ev.y - 26, "DOUBLE KILL!", 1.0, 0.85, 0.25);
+                    } else if (state.kill_streak == 3) {
+                        state.addFloatingText(ev.x, ev.y - 26, "TRIPLE KILL!", 1.0, 0.65, 0.18);
+                    } else if (state.kill_streak >= 4 and state.kill_streak % 2 == 0) {
+                        state.addFloatingText(ev.x, ev.y - 26, "UNSTOPPABLE!", 1.0, 0.32, 0.22);
+                    }
                     state.powers.onEnemyKilled(2.5);
                     state.awardGeneralXp(15);
                     if (state.enemies_destroyed % 4 == 0) {
@@ -4015,9 +4044,16 @@ fn renderIntelOverlay(renderer: *SpriteRenderer, ctx: *RenderContext, state: *co
     }
 
     // Player combat & tech summary
-    var sbuf: [84]u8 = undefined;
-    const sstr = std.fmt.bufPrint(&sbuf, "{s} ({d}XP)  |  KILLS: {d}  |  RAZED: {d}", .{ state.general_rank.title(), state.general_rank.xp, state.enemies_destroyed, state.buildings_destroyed }) catch "";
-    drawTextCentered(renderer, ctx, cx, y + 210, sstr, 1.35, 0.96, 0.84, 0.28, 1.0);
+    var sbuf: [96]u8 = undefined;
+    const sstr = std.fmt.bufPrint(&sbuf, "{s} ({d}XP) | K/D: {d}/{d} | FLANKS: {d} | RAZED: {d}", .{
+        state.general_rank.title(),
+        state.general_rank.xp,
+        state.enemies_destroyed,
+        state.units_lost,
+        state.flank_hits,
+        state.buildings_destroyed,
+    }) catch "";
+    drawTextCentered(renderer, ctx, cx, y + 210, sstr, 1.25, 0.96, 0.84, 0.28, 1.0);
 
     var ubuf: [72]u8 = undefined;
     const ustr = std.fmt.bufPrint(&ubuf, "ARMOR +25%: {s}  |  WEAPONS +25%: {s}", .{
@@ -4127,11 +4163,30 @@ fn renderWorldHoverTag(renderer: *SpriteRenderer, ctx: *RenderContext, state: *c
         const r = @max(u.size * 0.7, 16.0);
         if (dx * dx + dy * dy <= r * r) {
             const uname = game.types.getUnitName(u.unit_type, u.faction);
-            const tag = std.fmt.bufPrint(&buf, "{s} {s} ({d:.0}/{d:.0})", .{ u.faction.name(), uname, u.health, u.max_health }) catch uname;
+            const is_ally = u.faction == state.game_state.player_faction;
+            // Live combat counter / flanking hint when hovering an enemy while combat units are selected!
+            var suffix: []const u8 = "";
+            if (!is_ally and state.selected_unit_count > 0) {
+                for (state.selected_units[0..state.selected_unit_count]) |sel_i| {
+                    if (state.game_state.unit_manager.getUnitConst(sel_i)) |su| {
+                        if (!su.is_alive or su.damage <= 0) continue;
+                        const flank_m = game.CombatSystem.getDirectionalArmorMultiplier(su.x, su.y, &u);
+                        const dmg_m = game.CombatSystem.getDamageMultiplier(su.unit_type, u.unit_type);
+                        if (flank_m > 1.05) {
+                            suffix = " [FLANK +35%]";
+                        } else if (dmg_m >= 1.20) {
+                            suffix = " [STRONG]";
+                        } else if (dmg_m <= 0.70) {
+                            suffix = " [WEAK]";
+                        }
+                        break;
+                    }
+                }
+            }
+            const tag = std.fmt.bufPrint(&buf, "{s} {s} ({d:.0}/{d:.0}){s}", .{ u.faction.name(), uname, u.health, u.max_health, suffix }) catch uname;
             const tw = font.measureWidth(tag, 1.15) + 12.0;
             const sx = std.math.clamp(state.worldToScreenX(u.x), tw * 0.5 + 6.0, state.viewport_w - tw * 0.5 - 6.0);
             const sy = @max(46.0, state.worldToScreenY(u.y) - u.size * 0.5 - 32.0);
-            const is_ally = u.faction == state.game_state.player_faction;
             sprite_renderer_draw_rect(renderer, ctx, sx - tw * 0.5, sy, tw, 17, 0.06, 0.08, 0.12, 0.9);
             sprite_renderer_draw_rect(renderer, ctx, sx - tw * 0.5, sy, tw, 2, if (is_ally) 0.2 else 0.95, if (is_ally) 0.9 else 0.22, if (is_ally) 0.35 else 0.2, 0.95);
             drawTextCentered(renderer, ctx, sx, sy + 5, tag, 1.15, 0.96, 0.96, 0.98, 1.0);
@@ -5169,13 +5224,35 @@ fn renderGameOverOverlay(renderer: *SpriteRenderer, ctx: *RenderContext, state: 
     }) catch "";
     drawTextCentered(renderer, ctx, cx, box_y + 92, time_str, 1.4, 0.72, 0.84, 0.94, 1.0);
 
-    var buf2: [80]u8 = undefined;
-    const stat_str = std.fmt.bufPrint(&buf2, "TRAINED: {d}  |  KILLS: {d}  |  RAZED: {d}", .{ state.units_trained, state.enemies_destroyed, state.buildings_destroyed }) catch "";
-    drawTextCentered(renderer, ctx, cx, box_y + 122, stat_str, 1.5, 0.95, 0.86, 0.45, 1.0);
+    var buf2: [96]u8 = undefined;
+    const kd: f32 = @as(f32, @floatFromInt(state.enemies_destroyed)) / @as(f32, @floatFromInt(@max(1, state.units_lost)));
+    const grade: []const u8 = if (!is_win)
+        (if (kd >= 1.5) "B" else "C")
+    else if (kd >= 3.5 and state.match_time <= 360.0)
+        "S+"
+    else if (kd >= 2.2 or state.flank_hits >= 8)
+        "S"
+    else if (kd >= 1.3)
+        "A"
+    else
+        "B";
+    const stat_str = std.fmt.bufPrint(&buf2, "GRADE: {s} | K/D: {d}/{d} ({d:.1}) | FLANKS: {d}", .{
+        grade,
+        state.enemies_destroyed,
+        state.units_lost,
+        kd,
+        state.flank_hits,
+    }) catch "";
+    drawTextCentered(renderer, ctx, cx, box_y + 122, stat_str, 1.45, 0.95, 0.86, 0.45, 1.0);
 
-    var buf3: [80]u8 = undefined;
-    const econ_str = std.fmt.bufPrint(&buf3, "{s} ({d} XP)  |  EARNED: ${d}", .{ state.general_rank.title(), state.general_rank.xp, state.total_earned }) catch "";
-    drawTextCentered(renderer, ctx, cx, box_y + 150, econ_str, 1.45, 0.45, 0.94, 0.65, 1.0);
+    var buf3: [96]u8 = undefined;
+    const econ_str = std.fmt.bufPrint(&buf3, "{s} ({d} XP) | RAZED: {d} | EARNED: ${d}", .{
+        state.general_rank.title(),
+        state.general_rank.xp,
+        state.buildings_destroyed,
+        state.total_earned,
+    }) catch "";
+    drawTextCentered(renderer, ctx, cx, box_y + 150, econ_str, 1.35, 0.45, 0.94, 0.65, 1.0);
 
     if (state.new_record_set) {
         const pulse: f32 = 0.65 + 0.35 * @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.22);
