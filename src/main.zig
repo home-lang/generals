@@ -1506,8 +1506,41 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
         }
     }
 
-    // Clickable top bar controls (Intel, Pause & Audio Mute pills)
+    // Clickable top bar controls (Army select, Dozer cycle, Intel, Pause & Audio Mute pills)
     if (left_clicked and mouse_y <= 40) {
+        if (mouse_x >= 426 and mouse_x <= 526) {
+            // Select all alive combat units
+            state.clearMultiSelection();
+            state.game_state.clearSelection();
+            for (state.game_state.unit_manager.getUnits(), 0..) |u, idx| {
+                if (u.is_alive and u.faction == state.game_state.player_faction and u.unit_type != .Worker) {
+                    state.addToSelection(idx);
+                }
+            }
+            if (state.selected_unit_count > 0) {
+                playAudioCue(.UnitSelect, state.game_state.player_faction);
+            }
+            return;
+        }
+        if (mouse_x >= 534 and mouse_x <= 638) {
+            // Cycle & jump to friendly Dozer / Worker
+            const start = if (state.game_state.selected_unit_index) |su| su + 1 else 0;
+            const total = state.game_state.unit_manager.count;
+            var off: usize = 0;
+            while (off < total) : (off += 1) {
+                const idx = (start + off) % total;
+                const u = &state.game_state.unit_manager.units[idx];
+                if (u.is_alive and u.faction == state.game_state.player_faction and u.unit_type == .Worker) {
+                    state.clearMultiSelection();
+                    state.game_state.clearSelection();
+                    state.addToSelection(idx);
+                    state.game_state.centerCameraOn(u.x, u.y, state.viewport_w, state.viewport_h);
+                    playAudioCue(.UnitSelect, state.game_state.player_faction);
+                    break;
+                }
+            }
+            return;
+        }
         if (mouse_x >= state.viewport_w - 406 and mouse_x <= state.viewport_w - 318) {
             state.show_intel_overlay = !state.show_intel_overlay;
             return;
@@ -3870,11 +3903,22 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
         std.fmt.bufPrint(&pbuf, "LOW PWR:{d}!", .{pwr.net}) catch "LOW PWR!";
     drawText(renderer, ctx, 215, 13, pwr_str, 1.8, if (low_power) 1.0 else 0.2, if (low_power) 0.25 else 0.92, if (low_power) 0.2 else 0.95, 1.0);
 
-    // Alive player units count
+    // Clickable ARMY & DOZERS pills
+    var combat_cnt: usize = 0;
+    var worker_cnt: usize = 0;
+    for (state.game_state.unit_manager.units[0..state.game_state.unit_manager.count]) |u| {
+        if (!u.is_alive or u.faction != state.game_state.player_faction) continue;
+        if (u.unit_type == .Worker) worker_cnt += 1 else combat_cnt += 1;
+    }
     var ubuf: [32]u8 = undefined;
-    const my_units = state.game_state.unit_manager.aliveCountForFaction(state.game_state.player_faction);
-    const units_str = std.fmt.bufPrint(&ubuf, "ARMY:{d}", .{my_units}) catch "ARMY";
-    drawText(renderer, ctx, 440, 13, units_str, 1.8, 0.78, 0.88, 0.98, 1.0);
+    sprite_renderer_draw_rect(renderer, ctx, 426, 7, 100, 26, 0.16, 0.24, 0.34, 0.95);
+    const units_str = std.fmt.bufPrint(&ubuf, "ARMY:{d}", .{combat_cnt}) catch "ARMY";
+    drawTextCentered(renderer, ctx, 476, 14, units_str, 1.4, 0.78, 0.92, 1.0, 1.0);
+
+    var dbuf: [32]u8 = undefined;
+    sprite_renderer_draw_rect(renderer, ctx, 534, 7, 104, 26, 0.26, 0.22, 0.12, 0.95);
+    const dzr_str = std.fmt.bufPrint(&dbuf, "DOZER:{d}", .{worker_cnt}) catch "DOZER";
+    drawTextCentered(renderer, ctx, 586, 14, dzr_str, 1.4, 0.98, 0.84, 0.25, 1.0);
 
     // Right side status: clickable INTEL, PAUSE & SFX pills, Speed & Match Timer
     sprite_renderer_draw_rect(renderer, ctx, vw - 406, 7, 88, 26, if (state.show_intel_overlay) 0.2 else 0.16, if (state.show_intel_overlay) 0.55 else 0.22, if (state.show_intel_overlay) 0.72 else 0.3, 0.95);
