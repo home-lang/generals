@@ -68,30 +68,34 @@ pub const GameState = struct {
     }
 
     fn setupPlayerBase(self: *GameState) void {
-        // Player buildings (USA)
-        _ = self.building_manager.addBuilding(buildings.Building.create(100, 100, .CommandCenter, .USA));
-        _ = self.building_manager.addBuilding(buildings.Building.create(200, 100, .Barracks, .USA));
-        _ = self.building_manager.addBuilding(buildings.Building.create(100, 200, .WarFactory, .USA));
-        _ = self.building_manager.addBuilding(buildings.Building.create(200, 200, .SupplyCenter, .USA));
+        // Player buildings (USA - top-left quadrant)
+        _ = self.building_manager.addBuilding(buildings.Building.create(120, 140, .CommandCenter, .USA));
+        _ = self.building_manager.addBuilding(buildings.Building.create(260, 140, .Barracks, .USA));
+        _ = self.building_manager.addBuilding(buildings.Building.create(120, 280, .WarFactory, .USA));
+        _ = self.building_manager.addBuilding(buildings.Building.create(260, 280, .SupplyCenter, .USA));
+        _ = self.building_manager.addBuilding(buildings.Building.create(380, 140, .PowerPlant, .USA));
 
         // Player starting units
-        _ = self.unit_manager.addUnit(units.Unit.create(300, 150, .USA, .Infantry));
-        _ = self.unit_manager.addUnit(units.Unit.create(320, 150, .USA, .Infantry));
-        _ = self.unit_manager.addUnit(units.Unit.create(340, 150, .USA, .Infantry));
-        _ = self.unit_manager.addUnit(units.Unit.create(300, 200, .USA, .Crusader));
+        _ = self.unit_manager.addUnit(units.Unit.create(390, 280, .USA, .Infantry));
+        _ = self.unit_manager.addUnit(units.Unit.create(420, 280, .USA, .Infantry));
+        _ = self.unit_manager.addUnit(units.Unit.create(450, 280, .USA, .Infantry));
+        _ = self.unit_manager.addUnit(units.Unit.create(400, 340, .USA, .Crusader));
+        _ = self.unit_manager.addUnit(units.Unit.create(460, 340, .USA, .Humvee));
     }
 
     fn setupEnemyBase(self: *GameState) void {
-        // Enemy buildings (China)
-        _ = self.building_manager.addBuilding(buildings.Building.create(900, 500, .CommandCenter, .China));
-        _ = self.building_manager.addBuilding(buildings.Building.create(1000, 500, .Barracks, .China));
-        _ = self.building_manager.addBuilding(buildings.Building.create(900, 600, .WarFactory, .China));
+        // Enemy buildings (China - bottom-right quadrant)
+        _ = self.building_manager.addBuilding(buildings.Building.create(1580, 1020, .CommandCenter, .China));
+        _ = self.building_manager.addBuilding(buildings.Building.create(1450, 1020, .Barracks, .China));
+        _ = self.building_manager.addBuilding(buildings.Building.create(1580, 900, .WarFactory, .China));
+        _ = self.building_manager.addBuilding(buildings.Building.create(1450, 900, .SupplyCenter, .China));
+        _ = self.building_manager.addBuilding(buildings.Building.create(1710, 1020, .PowerPlant, .China));
 
-        // Enemy starting units
-        _ = self.unit_manager.addUnit(units.Unit.create(800, 550, .China, .Infantry));
-        _ = self.unit_manager.addUnit(units.Unit.create(820, 550, .China, .Infantry));
-        _ = self.unit_manager.addUnit(units.Unit.create(800, 600, .China, .Battlemaster));
-        _ = self.unit_manager.addUnit(units.Unit.create(850, 600, .China, .Battlemaster));
+        // Enemy starting units (China)
+        _ = self.unit_manager.addUnit(units.Unit.create(1380, 960, .China, .Infantry));
+        _ = self.unit_manager.addUnit(units.Unit.create(1380, 995, .China, .Infantry));
+        _ = self.unit_manager.addUnit(units.Unit.create(1380, 1030, .China, .Battlemaster));
+        _ = self.unit_manager.addUnit(units.Unit.create(1420, 1080, .China, .Battlemaster));
     }
 
     pub fn selectUnit(self: *GameState, idx: usize) void {
@@ -130,20 +134,27 @@ pub const GameState = struct {
         self.selected_building_index = null;
     }
 
-    pub fn moveCamera(self: *GameState, dx: f32, dy: f32) void {
+    pub fn moveCamera(self: *GameState, dx: f32, dy: f32, viewport_w: f32, viewport_h: f32) void {
         self.camera_x += dx;
         self.camera_y += dy;
+        self.clampCamera(viewport_w, viewport_h);
+    }
 
-        // Clamp camera
-        const map_width: f32 = 2000;
-        const map_height: f32 = 2000;
-        const screen_width: f32 = 1280;
-        const screen_height: f32 = 800;
+    pub fn centerCameraOn(self: *GameState, world_x: f32, world_y: f32, viewport_w: f32, viewport_h: f32) void {
+        self.camera_x = world_x - viewport_w * 0.5;
+        self.camera_y = world_y - (viewport_h - 100.0) * 0.5;
+        self.clampCamera(viewport_w, viewport_h);
+    }
+
+    pub fn clampCamera(self: *GameState, viewport_w: f32, viewport_h: f32) void {
+        const max_x = @max(0.0, types.WORLD_WIDTH - viewport_w);
+        const playable_h = @max(200.0, viewport_h - 100.0);
+        const max_y = @max(0.0, types.WORLD_HEIGHT - playable_h);
 
         if (self.camera_x < 0) self.camera_x = 0;
-        if (self.camera_y < 0) self.camera_y = 0;
-        if (self.camera_x > map_width - screen_width) self.camera_x = map_width - screen_width;
-        if (self.camera_y > map_height - screen_height) self.camera_y = map_height - screen_height;
+        if (self.camera_y < -40.0) self.camera_y = -40.0;
+        if (self.camera_x > max_x) self.camera_x = max_x;
+        if (self.camera_y > max_y) self.camera_y = max_y;
     }
 
     pub fn queueProduction(self: *GameState, unit_type: types.UnitType, building_idx: usize) bool {

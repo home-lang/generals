@@ -13,6 +13,9 @@ pub const construction = @import("construction.zig");
 pub const victory = @import("victory.zig");
 
 // Re-export commonly used types at top level
+pub const WORLD_WIDTH = types.WORLD_WIDTH;
+pub const WORLD_HEIGHT = types.WORLD_HEIGHT;
+pub const Difficulty = types.Difficulty;
 pub const Faction = types.Faction;
 pub const UnitType = types.UnitType;
 pub const BuildingType = types.BuildingType;
@@ -58,3 +61,16 @@ pub const MAX_CONSTRUCTION_SITES = construction.MAX_CONSTRUCTION_SITES;
 pub const VictoryChecker = victory.VictoryChecker;
 pub const GameResult = victory.GameResult;
 pub const VictoryCondition = victory.VictoryCondition;
+
+test {
+    _ = types;
+    _ = units;
+    _ = buildings;
+    _ = combat;
+    _ = state;
+    _ = fog;
+    _ = ai;
+    _ = resources;
+    _ = construction;
+    _ = victory;
+}

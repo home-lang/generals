@@ -1,6 +1,15 @@
 // Game type definitions
 // Shared types used across all game modules
 
+pub const WORLD_WIDTH: f32 = 2000.0;
+pub const WORLD_HEIGHT: f32 = 1400.0;
+
+pub const Difficulty = enum {
+    Easy,
+    Normal,
+    Hard,
+};
+
 pub const Faction = enum {
     USA,
     China,
