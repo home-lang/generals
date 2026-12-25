@@ -182,3 +182,163 @@ pub const WorkerManager = struct {
         return self.unit_to_worker[unit_idx] != null;
     }
 };
+
+// Capturable neutral Oil Derrick tech structures (classic C&C Generals passive income!)
+pub const MAX_OIL_DERRICKS = 4;
+
+pub const OilDerrickEvent = struct {
+    x: f32,
+    y: f32,
+    faction: types.Faction,
+    is_capture: bool, // true = newly captured (+$250), false = income tick (+$60)
+};
+
+pub const OilDerrick = struct {
+    x: f32,
+    y: f32,
+    owner: ?types.Faction,
+    capturing_faction: ?types.Faction,
+    capture_progress: f32, // 0.0..1.0
+    income_timer: f32,
+
+    pub fn create(x: f32, y: f32) OilDerrick {
+        return .{
+            .x = x,
+            .y = y,
+            .owner = null,
+            .capturing_faction = null,
+            .capture_progress = 0.0,
+            .income_timer = 0.0,
+        };
+    }
+};
+
+pub const OilDerrickManager = struct {
+    derricks: [MAX_OIL_DERRICKS]OilDerrick,
+    count: usize,
+
+    pub fn init() OilDerrickManager {
+        return .{ .derricks = undefined, .count = 0 };
+    }
+
+    pub fn addDerrick(self: *OilDerrickManager, x: f32, y: f32) void {
+        if (self.count < MAX_OIL_DERRICKS) {
+            self.derricks[self.count] = OilDerrick.create(x, y);
+            self.count += 1;
+        }
+    }
+
+    pub fn update(
+        self: *OilDerrickManager,
+        dt: f32,
+        unit_manager: *const units.UnitManager,
+        player_faction: types.Faction,
+        player_money: *i32,
+        ai_factions: [2]types.Faction,
+        ai_money: *[2]i32,
+    ) ?OilDerrickEvent {
+        var event: ?OilDerrickEvent = null;
+        const cap_radius_sq: f32 = 95.0 * 95.0;
+
+        for (self.derricks[0..self.count]) |*d| {
+            // Check which factions have alive ground units within capture radius
+            var usa_near = false;
+            var chi_near = false;
+            var gla_near = false;
+            for (unit_manager.units[0..unit_manager.count]) |u| {
+                if (!u.is_alive or u.is_aircraft) continue;
+                const dx = u.x - d.x;
+                const dy = u.y - d.y;
+                if (dx * dx + dy * dy <= cap_radius_sq) {
+                    switch (u.faction) {
+                        .USA => usa_near = true,
+                        .China => chi_near = true,
+                        .GLA => gla_near = true,
+                    }
+                }
+            }
+
+            var just_captured = false;
+            const present_count: u8 = @as(u8, @intFromBool(usa_near)) + @as(u8, @intFromBool(chi_near)) + @as(u8, @intFromBool(gla_near));
+            if (present_count == 1) {
+                const sole: types.Faction = if (usa_near) .USA else if (chi_near) .China else .GLA;
+                if (d.owner == null or d.owner.? != sole) {
+                    if (d.capturing_faction == null or d.capturing_faction.? != sole) {
+                        d.capturing_faction = sole;
+                        d.capture_progress = 0.0;
+                    }
+                    d.capture_progress += dt / 3.0;
+                    if (d.capture_progress >= 1.0) {
+                        d.owner = sole;
+                        d.capturing_faction = null;
+                        d.capture_progress = 0.0;
+                        d.income_timer = 0.0;
+                        just_captured = true;
+                        creditFaction(sole, 250, player_faction, player_money, ai_factions, ai_money);
+                        event = .{ .x = d.x, .y = d.y, .faction = sole, .is_capture = true };
+                    }
+                } else {
+                    d.capturing_faction = null;
+                    d.capture_progress = 0.0;
+                }
+            } else if (present_count == 0) {
+                d.capture_progress = @max(0.0, d.capture_progress - dt * 0.25);
+                if (d.capture_progress <= 0) d.capturing_faction = null;
+            }
+
+            // Passive income tick for owner (+$60 every 3 seconds)
+            if (!just_captured) {
+                if (d.owner) |own| {
+                    d.income_timer += dt;
+                    if (d.income_timer >= 3.0) {
+                        d.income_timer -= 3.0;
+                        creditFaction(own, 60, player_faction, player_money, ai_factions, ai_money);
+                        if (event == null) {
+                            event = .{ .x = d.x, .y = d.y, .faction = own, .is_capture = false };
+                        }
+                    }
+                }
+            }
+        }
+        return event;
+    }
+
+    fn creditFaction(
+        faction: types.Faction,
+        amount: i32,
+        player_faction: types.Faction,
+        player_money: *i32,
+        ai_factions: [2]types.Faction,
+        ai_money: *[2]i32,
+    ) void {
+        if (faction == player_faction) {
+            player_money.* += amount;
+        } else {
+            for (0..2) |i| {
+                if (ai_factions[i] == faction) {
+                    ai_money[i] += amount;
+                    break;
+                }
+            }
+        }
+    }
+};
+
+test "oil derrick captures when uncontested and yields passive income" {
+    var odm = OilDerrickManager.init();
+    odm.addDerrick(500, 500);
+    var um = units.UnitManager.init();
+    _ = um.addUnit(units.Unit.create(520, 500, .USA, .Infantry));
+    var p_money: i32 = 0;
+    var ai_money = [2]i32{ 0, 0 };
+
+    // Capture takes 3 seconds -> grants +$250 bonus
+    const ev1 = odm.update(3.1, &um, .USA, &p_money, .{ .China, .GLA }, &ai_money);
+    try std.testing.expect(ev1 != null and ev1.?.is_capture);
+    try std.testing.expectEqual(@as(i32, 250), p_money);
+
+    // Next 3 seconds -> +$60 income tick
+    const ev2 = odm.update(3.1, &um, .USA, &p_money, .{ .China, .GLA }, &ai_money);
+    try std.testing.expect(ev2 != null and !ev2.?.is_capture);
+    try std.testing.expectEqual(@as(i32, 310), p_money);
+}

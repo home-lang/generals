@@ -445,9 +445,10 @@ const MainState = struct {
     ai_money: [2]i32,
     ai_production: [2]game.ProductionQueue,
 
-    // Resource gathering
+    // Resource gathering & capturable Oil Derricks
     supply_manager: game.SupplyManager,
     worker_manager: game.WorkerManager,
+    derrick_manager: game.OilDerrickManager,
 
     // Construction
     construction_manager: game.ConstructionManager,
@@ -522,6 +523,7 @@ const MainState = struct {
             .ai_production = .{ game.ProductionQueue.init(), game.ProductionQueue.init() },
             .supply_manager = game.SupplyManager.init(),
             .worker_manager = game.WorkerManager.init(),
+            .derrick_manager = game.OilDerrickManager.init(),
             .construction_manager = game.ConstructionManager.init(),
             .victory_checker = game.VictoryChecker.init(),
             .powers = game.GeneralsPowers.init(.USA),
@@ -580,9 +582,12 @@ const MainState = struct {
             self.ai_production[i] = game.ProductionQueue.init();
         }
 
-        // Supply piles across the 2000x1400 battlefield
+        // Supply piles & capturable Oil Derricks across the 2000x1400 battlefield
         self.supply_manager = game.SupplyManager.init();
         self.worker_manager = game.WorkerManager.init();
+        self.derrick_manager = game.OilDerrickManager.init();
+        self.derrick_manager.addDerrick(740, 210); // North tactical oil derrick
+        self.derrick_manager.addDerrick(1140, 1180); // South tactical oil derrick
         _ = self.supply_manager.addPile(game.SupplyPile.create(390, 450, 4500)); // Near player base
         _ = self.supply_manager.addPile(game.SupplyPile.create(980, 690, 6000)); // Contested center
         _ = self.supply_manager.addPile(game.SupplyPile.create(640, 1060, 4500)); // South-west expansion
@@ -1865,6 +1870,28 @@ fn updateGame(state: *MainState, dt: f32) void {
     // Update construction
     updateConstruction(state, dt);
 
+    // Update capturable Oil Derricks (capture progress & passive income)
+    if (state.derrick_manager.update(
+        dt,
+        &state.game_state.unit_manager,
+        state.game_state.player_faction,
+        &state.game_state.player_money,
+        .{ state.ai_enemies[0].faction, state.ai_enemies[1].faction },
+        &state.ai_money,
+    )) |oev| {
+        if (oev.is_capture) {
+            if (oev.faction == state.game_state.player_faction) {
+                state.notifyEva("OIL DERRICK CAPTURED! +$250 + PASSIVE INCOME", false);
+                state.addFloatingText(oev.x, oev.y - 22, "+$250 CAPTURED!", 1.0, 0.88, 0.2);
+                playAudioCue(.ConstructionComplete, state.game_state.player_faction);
+            } else {
+                state.notifyEva("ENEMY CAPTURED AN OIL DERRICK!", true);
+            }
+        } else if (oev.faction == state.game_state.player_faction) {
+            state.addFloatingText(oev.x, oev.y - 18, "+$60", 0.98, 0.86, 0.25);
+        }
+    }
+
     // Update battlefield crates (periodic spawns & unit pickups)
     if (state.crate_manager.update(
         dt,
@@ -2514,7 +2541,9 @@ fn updateMuzzleFlashes(state: *MainState, dt: f32) void {
 // Rendering
 // =============================================================================
 
-fn getFactionColors(faction: game.Faction) struct { r: f32, g: f32, b: f32 } {
+const RGB = struct { r: f32, g: f32, b: f32 };
+
+fn getFactionColors(faction: game.Faction) RGB {
     return switch (faction) {
         .USA => .{ .r = 0.2, .g = 0.4, .b = 0.8 },
         .China => .{ .r = 0.8, .g = 0.2, .b = 0.2 },
@@ -2543,8 +2572,9 @@ fn renderGame(renderer: *SpriteRenderer, state: *const MainState) void {
     // Terrain
     renderTerrain(renderer, &ctx, state);
 
-    // Supply piles & collectible crates
+    // Supply piles, Oil Derricks & collectible crates
     renderSupplyPiles(renderer, &ctx, state);
+    renderOilDerricks(renderer, &ctx, state);
     renderCrates(renderer, &ctx, state);
 
     // Construction sites
@@ -3096,6 +3126,33 @@ fn renderSupplyPiles(renderer: *SpriteRenderer, ctx: *RenderContext, state: *con
             sprite_renderer_draw_rect(renderer, ctx, sx - 10, sy - 2, 20, 4, 0.5, 0.3, 0.2, 0.5);
             sprite_renderer_draw_rect(renderer, ctx, sx - 2, sy - 10, 4, 20, 0.5, 0.3, 0.2, 0.5);
             drawTextCentered(renderer, ctx, sx, sy - pile_size / 2 - 16, "EMPTY", 1.15, 0.75, 0.35, 0.3, 0.9);
+        }
+    }
+}
+
+fn renderOilDerricks(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
+    const bob: f32 = @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.1) * 5.0;
+    for (state.derrick_manager.derricks[0..state.derrick_manager.count]) |d| {
+        const sx = state.worldToScreenX(d.x);
+        const sy = state.worldToScreenY(d.y);
+        if (sx < -80 or sx > state.viewport_w + 80 or sy < -80 or sy > state.viewport_h + 80) continue;
+
+        // Concrete pad + capture radius ring
+        sprite_renderer_draw_rect(renderer, ctx, sx - 26, sy - 24, 52, 48, 0.28, 0.28, 0.3, 0.95);
+        const col: RGB = if (d.owner) |own| getFactionColors(own) else .{ .r = 0.55, .g = 0.55, .b = 0.58 };
+        sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, 36.0, col.r, col.g, col.b, 0.45);
+
+        // Steel derrick A-frame + animated pumpjack rocker arm
+        sprite_renderer_draw_rect(renderer, ctx, sx - 16, sy - 16, 32, 32, col.r * 0.85, col.g * 0.85, col.b * 0.85, 1.0);
+        sprite_renderer_draw_line(renderer, ctx, sx - 18, sy - 4 + bob, sx + 18, sy - 4 - bob, 5.0, 0.18, 0.18, 0.2, 1.0);
+        sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, 6.0, 0.95, 0.78, 0.18, 1.0);
+        drawTextCentered(renderer, ctx, sx, sy - 36, "OIL", 1.25, 0.98, 0.84, 0.22, 1.0);
+
+        // Capture progress bar when contested/capturing
+        if (d.capture_progress > 0.01) {
+            const ccol: RGB = if (d.capturing_faction) |cf| getFactionColors(cf) else .{ .r = 0.9, .g = 0.9, .b = 0.9 };
+            sprite_renderer_draw_rect(renderer, ctx, sx - 26, sy + 28, 52, 7, 0.1, 0.1, 0.12, 0.92);
+            sprite_renderer_draw_rect(renderer, ctx, sx - 25, sy + 29, 50 * d.capture_progress, 5, ccol.r, ccol.g, ccol.b, 1.0);
         }
     }
 }
@@ -3883,6 +3940,14 @@ fn renderMinimap(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
         const cx_m = mx + 5 + c.x * scale_x;
         const cy_m = my + 5 + c.y * scale_y;
         sprite_renderer_draw_rect(renderer, ctx, cx_m - 2, cy_m - 2, 4, 4, 0.95, 0.45, 1.0, 1.0);
+    }
+
+    // Oil Derricks on minimap (distinct orange/faction diamonds)
+    for (state.derrick_manager.derricks[0..state.derrick_manager.count]) |d| {
+        const dx_m = mx + 5 + d.x * scale_x;
+        const dy_m = my + 5 + d.y * scale_y;
+        const col: RGB = if (d.owner) |own| getFactionColors(own) else .{ .r = 0.95, .g = 0.58, .b = 0.15 };
+        sprite_renderer_draw_rect(renderer, ctx, dx_m - 3, dy_m - 3, 6, 6, col.r, col.g, col.b, 1.0);
     }
 
     // Minimap Attack Ping (pulsing red radar alert!)

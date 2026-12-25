@@ -60,6 +60,8 @@ pub const SupplyManager = resources.SupplyManager;
 pub const WorkerState = resources.WorkerState;
 pub const WorkerData = resources.WorkerData;
 pub const WorkerManager = resources.WorkerManager;
+pub const OilDerrick = resources.OilDerrick;
+pub const OilDerrickManager = resources.OilDerrickManager;
 pub const MAX_SUPPLY_PILES = resources.MAX_SUPPLY_PILES;
 pub const MAX_WORKERS = resources.MAX_WORKERS;
 
