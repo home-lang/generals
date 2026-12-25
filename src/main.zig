@@ -3114,9 +3114,14 @@ fn renderGame(renderer: *SpriteRenderer, state: *const MainState) void {
         sprite_renderer_draw_selection_circle(renderer, &ctx, mx, my, 14, 1.0, 0.2, 0.15, 0.95);
         sprite_renderer_draw_line(renderer, &ctx, mx - 20, my, mx + 20, my, 2.0, 1.0, 0.2, 0.15, 0.95);
         sprite_renderer_draw_line(renderer, &ctx, mx, my - 20, mx, my + 20, 2.0, 1.0, 0.2, 0.15, 0.95);
-    } else if (state.selected_unit_count > 0 and state.current_mouse_y > 40 and state.current_mouse_y < state.viewport_h - 104) {
-        // Context-sensitive battlefield hover reticles (attack enemy, harvest supply, build site)
-        renderHoverContextReticle(renderer, &ctx, state);
+    }
+
+    // Context-sensitive battlefield hover reticles & world hover nameplate!
+    if (state.powers.targeting == null and !state.attack_move_mode and state.current_mouse_y > 40 and state.current_mouse_y < state.viewport_h - 104) {
+        if (state.selected_unit_count > 0) {
+            renderHoverContextReticle(renderer, &ctx, state);
+        }
+        renderWorldHoverTag(renderer, &ctx, state);
     }
 
     // UI
@@ -3413,6 +3418,51 @@ fn renderHoverContextReticle(renderer: *SpriteRenderer, ctx: *RenderContext, sta
         if (!site.is_active or site.faction != state.game_state.player_faction) continue;
         if (wx >= site.x - 10 and wx <= site.x + site.getWidth() + 10 and wy >= site.y - 10 and wy <= site.y + site.getHeight() + 10) {
             sprite_renderer_draw_selection_circle(renderer, ctx, state.worldToScreenX(site.centerX()), state.worldToScreenY(site.centerY()), 42.0, 0.25, 0.9, 1.0, pulse);
+            return;
+        }
+    }
+}
+
+fn renderWorldHoverTag(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
+    const wx = state.screenToWorldX(state.current_mouse_x);
+    const wy = state.screenToWorldY(state.current_mouse_y);
+    var buf: [64]u8 = undefined;
+
+    // Hovering any visible unit (friendly or enemy)
+    for (state.game_state.unit_manager.units[0..state.game_state.unit_manager.count]) |u| {
+        if (!u.is_alive) continue;
+        if (state.fog_enabled and u.faction != state.game_state.player_faction and !state.fog_of_war.isVisible(u.x, u.y)) continue;
+        const dx = wx - u.x;
+        const dy = wy - u.y;
+        const r = @max(u.size * 0.7, 16.0);
+        if (dx * dx + dy * dy <= r * r) {
+            const uname = game.types.getUnitName(u.unit_type, u.faction);
+            const tag = std.fmt.bufPrint(&buf, "{s} {s} ({d:.0}/{d:.0})", .{ u.faction.name(), uname, u.health, u.max_health }) catch uname;
+            const tw = font.measureWidth(tag, 1.15) + 12.0;
+            const sx = std.math.clamp(state.worldToScreenX(u.x), tw * 0.5 + 6.0, state.viewport_w - tw * 0.5 - 6.0);
+            const sy = @max(46.0, state.worldToScreenY(u.y) - u.size * 0.5 - 32.0);
+            const is_ally = u.faction == state.game_state.player_faction;
+            sprite_renderer_draw_rect(renderer, ctx, sx - tw * 0.5, sy, tw, 17, 0.06, 0.08, 0.12, 0.9);
+            sprite_renderer_draw_rect(renderer, ctx, sx - tw * 0.5, sy, tw, 2, if (is_ally) 0.2 else 0.95, if (is_ally) 0.9 else 0.22, if (is_ally) 0.35 else 0.2, 0.95);
+            drawTextCentered(renderer, ctx, sx, sy + 5, tag, 1.15, 0.96, 0.96, 0.98, 1.0);
+            return;
+        }
+    }
+
+    // Hovering any explored building
+    for (state.game_state.building_manager.buildings[0..state.game_state.building_manager.count]) |b| {
+        if (!b.is_alive) continue;
+        if (state.fog_enabled and b.faction != state.game_state.player_faction and !state.fog_of_war.isRectExplored(b.x, b.y, b.width, b.height)) continue;
+        if (wx >= b.x and wx <= b.x + b.width and wy >= b.y and wy <= b.y + b.height) {
+            const bname = game.types.getBuildingName(b.building_type, b.faction);
+            const tag = std.fmt.bufPrint(&buf, "{s} {s} ({d:.0}/{d:.0})", .{ b.faction.name(), bname, b.health, b.max_health }) catch bname;
+            const tw = font.measureWidth(tag, 1.15) + 12.0;
+            const sx = std.math.clamp(state.worldToScreenX(b.centerX()), tw * 0.5 + 6.0, state.viewport_w - tw * 0.5 - 6.0);
+            const sy = @max(46.0, state.worldToScreenY(b.y) - 30.0);
+            const is_ally = b.faction == state.game_state.player_faction;
+            sprite_renderer_draw_rect(renderer, ctx, sx - tw * 0.5, sy, tw, 17, 0.06, 0.08, 0.12, 0.9);
+            sprite_renderer_draw_rect(renderer, ctx, sx - tw * 0.5, sy, tw, 2, if (is_ally) 0.2 else 0.95, if (is_ally) 0.9 else 0.22, if (is_ally) 0.35 else 0.2, 0.95);
+            drawTextCentered(renderer, ctx, sx, sy + 5, tag, 1.15, 0.96, 0.96, 0.98, 1.0);
             return;
         }
     }
@@ -3976,56 +4026,103 @@ fn renderUnits(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const Mai
             }
         }
 
-        // Shadow
-        sprite_renderer_draw_rect(renderer, ctx, sx - half_size + 3, sy - half_size + 3, unit.size, unit.size, 0.0, 0.0, 0.0, 0.28);
-
-        // Unit body
-        sprite_renderer_draw_rect(renderer, ctx, sx - half_size, sy - half_size, unit.size, unit.size, colors.r, colors.g, colors.b, 1.0);
-
-        // Border
-        sprite_renderer_draw_rect(renderer, ctx, sx - half_size, sy - half_size, unit.size, 2, colors.r * 0.5, colors.g * 0.5, colors.b * 0.5, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, sx - half_size, sy + half_size - 2, unit.size, 2, colors.r * 0.5, colors.g * 0.5, colors.b * 0.5, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, sx - half_size, sy - half_size, 2, unit.size, colors.r * 0.5, colors.g * 0.5, colors.b * 0.5, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, sx + half_size - 2, sy - half_size, 2, unit.size, colors.r * 0.5, colors.g * 0.5, colors.b * 0.5, 1.0);
-
-        // Unit type detail with directional turret / rifle / rotors
+        // Unit type silhouettes with directional hulls, treads, turrets, and elevated aircraft!
         const cos_a = @cos(unit.angle);
         const sin_a = @sin(unit.angle);
+        const perp_x = -sin_a;
+        const perp_y = cos_a;
+
         if (unit.unit_type == .Infantry) {
-            sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy - 2, 5.5, 0.92, 0.78, 0.62, 1.0);
-            sprite_renderer_draw_line(renderer, ctx, sx, sy, sx + cos_a * 13.0, sy + sin_a * 13.0, 2.5, 0.18, 0.18, 0.2, 1.0);
+            // Compact soldier silhouette: shadow + shoulders + helmet + rifle
+            sprite_renderer_draw_filled_circle(renderer, ctx, sx + 2, sy + 3, 7.0, 0.0, 0.0, 0.0, 0.3);
+            sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, 7.5, colors.r, colors.g, colors.b, 1.0);
+            sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy - 1.5, 4.5, 0.92, 0.78, 0.62, 1.0);
+            sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy - 2.5, 4.0, colors.r * 0.75, colors.g * 0.75, colors.b * 0.75, 0.95);
+            sprite_renderer_draw_line(renderer, ctx, sx + perp_x * 3.0, sy + perp_y * 3.0, sx + perp_x * 2.0 + cos_a * 13.5, sy + perp_y * 2.0 + sin_a * 13.5, 2.4, 0.16, 0.16, 0.19, 1.0);
+        } else if (unit.unit_type == .Comanche) {
+            // Airborne attack helicopter: offset ground shadow + sleek fuselage + tail boom + spinning twin rotors
+            sprite_renderer_draw_filled_circle(renderer, ctx, sx + 11, sy + 14, half_size * 0.55, 0.0, 0.0, 0.0, 0.25);
+            sprite_renderer_draw_line(renderer, ctx, sx + 11, sy + 14, sx + 11 - cos_a * half_size, sy + 14 - sin_a * half_size, 4.0, 0.0, 0.0, 0.0, 0.2);
+            // Tail boom + tail stabilizer
+            sprite_renderer_draw_line(renderer, ctx, sx, sy, sx - cos_a * (half_size * 1.15), sy - sin_a * (half_size * 1.15), 4.5, colors.r * 0.75, colors.g * 0.75, colors.b * 0.75, 1.0);
+            const tx = sx - cos_a * (half_size * 1.15);
+            const ty = sy - sin_a * (half_size * 1.15);
+            sprite_renderer_draw_line(renderer, ctx, tx - perp_x * 6, ty - perp_y * 6, tx + perp_x * 6, ty + perp_y * 6, 3.0, colors.r * 0.6, colors.g * 0.6, colors.b * 0.6, 1.0);
+            // Fuselage + cockpit canopy + side missile stub wings
+            sprite_renderer_draw_line(renderer, ctx, sx - perp_x * 11, sy - perp_y * 11, sx + perp_x * 11, sy + perp_y * 11, 5.0, colors.r * 0.85, colors.g * 0.85, colors.b * 0.85, 1.0);
+            sprite_renderer_draw_line(renderer, ctx, sx - cos_a * 7, sy - sin_a * 7, sx + cos_a * 11, sy + sin_a * 11, 11.0, colors.r, colors.g, colors.b, 1.0);
+            sprite_renderer_draw_filled_circle(renderer, ctx, sx + cos_a * 6, sy + sin_a * 6, 4.2, 0.28, 0.78, 0.95, 0.95);
+            // Spinning main rotor blades
+            const rotor = @as(f32, @floatFromInt(state.frame_count)) * 0.48;
+            const rlen = half_size * 1.2;
+            sprite_renderer_draw_line(renderer, ctx, sx - @cos(rotor) * rlen, sy - @sin(rotor) * rlen, sx + @cos(rotor) * rlen, sy + @sin(rotor) * rlen, 2.5, 0.14, 0.15, 0.18, 0.88);
+            sprite_renderer_draw_line(renderer, ctx, sx + @sin(rotor) * rlen, sy - @cos(rotor) * rlen, sx - @sin(rotor) * rlen, sy + @cos(rotor) * rlen, 2.5, 0.14, 0.15, 0.18, 0.88);
+            sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, 3.0, 0.82, 0.84, 0.88, 1.0);
         } else if (unit.unit_type == .Worker) {
+            // Construction Dozer / Worker: shadow + tracks + yellow cab + steel dozer blade
+            sprite_renderer_draw_rect(renderer, ctx, sx - half_size + 3, sy - half_size + 3, unit.size, unit.size, 0.0, 0.0, 0.0, 0.28);
+            sprite_renderer_draw_rect(renderer, ctx, sx - half_size, sy - half_size, unit.size, unit.size, 0.18, 0.18, 0.2, 1.0);
+            sprite_renderer_draw_rect(renderer, ctx, sx - half_size + 3, sy - half_size + 3, unit.size - 6, unit.size - 6, colors.r, colors.g, colors.b, 1.0);
             sprite_renderer_draw_rect(renderer, ctx, sx - half_size * 0.55, sy - half_size * 0.55, unit.size * 0.55, unit.size * 0.55, 0.95, 0.78, 0.15, 1.0);
-            // Bulldozer blade oriented forward
-            const bx = sx + cos_a * (half_size * 0.85);
-            const by = sy + sin_a * (half_size * 0.85);
-            sprite_renderer_draw_line(renderer, ctx, bx - sin_a * 9, by + cos_a * 9, bx + sin_a * 9, by - cos_a * 9, 4.5, 0.78, 0.78, 0.82, 1.0);
-            // Golden supply cargo indicator when carrying supplies
+            const bx = sx + cos_a * (half_size * 0.95);
+            const by = sy + sin_a * (half_size * 0.95);
+            sprite_renderer_draw_line(renderer, ctx, bx - sin_a * 10, by + cos_a * 10, bx + sin_a * 10, by - cos_a * 10, 4.8, 0.82, 0.82, 0.86, 1.0);
             if (state.worker_manager.unit_to_worker[unit_idx]) |w_idx| {
                 if (state.worker_manager.worker_data[w_idx].carried_resources > 0) {
                     sprite_renderer_draw_rect(renderer, ctx, sx - 6, sy - 6, 12, 12, 1.0, 0.88, 0.2, 1.0);
                     sprite_renderer_draw_rect(renderer, ctx, sx - 4, sy - 4, 8, 8, 0.85, 0.65, 0.1, 1.0);
                 }
             }
-        } else if (unit.unit_type == .Comanche) {
-            // Attack helicopter fuselage + spinning rotor blades
-            sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, half_size * 0.55, colors.r * 0.8, colors.g * 0.8, colors.b * 0.8, 1.0);
-            const rotor = @as(f32, @floatFromInt(state.frame_count)) * 0.45;
-            const rlen = half_size * 1.15;
-            sprite_renderer_draw_line(renderer, ctx, sx - @cos(rotor) * rlen, sy - @sin(rotor) * rlen, sx + @cos(rotor) * rlen, sy + @sin(rotor) * rlen, 2.5, 0.15, 0.15, 0.18, 0.85);
-            sprite_renderer_draw_line(renderer, ctx, sx + @sin(rotor) * rlen, sy - @cos(rotor) * rlen, sx - @sin(rotor) * rlen, sy + @cos(rotor) * rlen, 2.5, 0.15, 0.15, 0.18, 0.85);
+        } else if (unit.unit_type == .Humvee or unit.unit_type == .Technical) {
+            // Fast recon truck: elongated directional chassis + windshield + roof turret
+            const hl = half_size * 0.95;
+            sprite_renderer_draw_line(renderer, ctx, sx + 3 - cos_a * hl, sy + 3 - sin_a * hl, sx + 3 + cos_a * hl, sy + 3 + sin_a * hl, unit.size * 0.72, 0.0, 0.0, 0.0, 0.28);
+            sprite_renderer_draw_line(renderer, ctx, sx - cos_a * hl, sy - sin_a * hl, sx + cos_a * hl, sy + sin_a * hl, unit.size * 0.72, colors.r, colors.g, colors.b, 1.0);
+            // Windshield cab
+            const wx = sx + cos_a * (hl * 0.35);
+            const wy = sy + sin_a * (hl * 0.35);
+            sprite_renderer_draw_line(renderer, ctx, wx - perp_x * 6.5, wy - perp_y * 6.5, wx + perp_x * 6.5, wy + perp_y * 6.5, 4.0, 0.22, 0.34, 0.44, 0.95);
+            // Roof machine gun
+            sprite_renderer_draw_filled_circle(renderer, ctx, sx - cos_a * 2, sy - sin_a * 2, 4.5, 0.22, 0.23, 0.26, 1.0);
+            sprite_renderer_draw_line(renderer, ctx, sx - cos_a * 2, sy - sin_a * 2, sx + cos_a * (hl * 1.15), sy + sin_a * (hl * 1.15), 2.8, 0.18, 0.18, 0.2, 1.0);
         } else {
-            // Armored vehicle / tank turret + directional barrel
-            sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, half_size * 0.48, colors.r * 0.72, colors.g * 0.72, colors.b * 0.72, 1.0);
-            const barrel_len = half_size * 1.15;
-            const barrel_w: f32 = if (unit.unit_type == .Overlord or unit.unit_type == .Paladin) 5.0 else 3.5;
-            sprite_renderer_draw_line(renderer, ctx, sx, sy, sx + cos_a * barrel_len, sy + sin_a * barrel_len, barrel_w, 0.22, 0.22, 0.25, 1.0);
+            // Armored tanks & Quad Cannon: directional steel treads + hull + turret + faction signature details!
+            const hl = half_size * 0.96;
+            const tread_off = half_size * 0.68;
+            // Ground shadow
+            sprite_renderer_draw_line(renderer, ctx, sx + 3 - cos_a * hl, sy + 3 - sin_a * hl, sx + 3 + cos_a * hl, sy + 3 + sin_a * hl, unit.size * 0.95, 0.0, 0.0, 0.0, 0.28);
+            // Left & right dark caterpillar treads
+            sprite_renderer_draw_line(renderer, ctx, sx + perp_x * tread_off - cos_a * hl, sy + perp_y * tread_off - sin_a * hl, sx + perp_x * tread_off + cos_a * hl, sy + perp_y * tread_off + sin_a * hl, 5.5, 0.14, 0.14, 0.16, 1.0);
+            sprite_renderer_draw_line(renderer, ctx, sx - perp_x * tread_off - cos_a * hl, sy - perp_y * tread_off - sin_a * hl, sx - perp_x * tread_off + cos_a * hl, sy - perp_y * tread_off + sin_a * hl, 5.5, 0.14, 0.14, 0.16, 1.0);
+            // Main armored hull
+            sprite_renderer_draw_line(renderer, ctx, sx - cos_a * (hl * 0.9), sy - sin_a * (hl * 0.9), sx + cos_a * (hl * 0.9), sy + sin_a * (hl * 0.9), unit.size * 0.72, colors.r, colors.g, colors.b, 1.0);
+            // Turret body
+            sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, half_size * 0.48, colors.r * 0.76, colors.g * 0.76, colors.b * 0.76, 1.0);
+
+            const barrel_len = half_size * 1.25;
             if (unit.unit_type == .Overlord) {
-                // Twin-barrel Overlord cannon!
-                const px_off = -sin_a * 4.5;
-                const py_off = cos_a * 4.5;
-                sprite_renderer_draw_line(renderer, ctx, sx + px_off, sy + py_off, sx + px_off + cos_a * barrel_len, sy + py_off + sin_a * barrel_len, 3.0, 0.18, 0.18, 0.2, 1.0);
-                sprite_renderer_draw_line(renderer, ctx, sx - px_off, sy - py_off, sx - px_off + cos_a * barrel_len, sy - py_off + sin_a * barrel_len, 3.0, 0.18, 0.18, 0.2, 1.0);
+                // Twin heavy Overlord cannons + glowing Propaganda Speaker dome!
+                sprite_renderer_draw_line(renderer, ctx, sx + perp_x * 4.5, sy + perp_y * 4.5, sx + perp_x * 4.5 + cos_a * barrel_len, sy + perp_y * 4.5 + sin_a * barrel_len, 3.6, 0.18, 0.18, 0.22, 1.0);
+                sprite_renderer_draw_line(renderer, ctx, sx - perp_x * 4.5, sy - perp_y * 4.5, sx - perp_x * 4.5 + cos_a * barrel_len, sy - perp_y * 4.5 + sin_a * barrel_len, 3.6, 0.18, 0.18, 0.22, 1.0);
+                sprite_renderer_draw_filled_circle(renderer, ctx, sx - cos_a * 4, sy - sin_a * 4, 5.5, 0.96, 0.76, 0.18, 1.0);
+                sprite_renderer_draw_filled_circle(renderer, ctx, sx - cos_a * 4, sy - sin_a * 4, 2.8, 0.95, 0.2, 0.15, 1.0);
+            } else if (unit.unit_type == .QuadCannon) {
+                // 4 parallel AA gun barrels!
+                const offs = [_]f32{ -5.0, -1.8, 1.8, 5.0 };
+                for (offs) |bo| {
+                    sprite_renderer_draw_line(renderer, ctx, sx + perp_x * bo, sy + perp_y * bo, sx + perp_x * bo + cos_a * (barrel_len * 0.95), sy + perp_y * bo + sin_a * (barrel_len * 0.95), 1.8, 0.2, 0.2, 0.24, 1.0);
+                }
+            } else if (unit.unit_type == .Paladin) {
+                // Heavy cannon + glowing cyan Point-Defense Laser emitter dome!
+                sprite_renderer_draw_line(renderer, ctx, sx, sy, sx + cos_a * barrel_len, sy + sin_a * barrel_len, 4.6, 0.22, 0.24, 0.28, 1.0);
+                sprite_renderer_draw_filled_circle(renderer, ctx, sx - cos_a * 3, sy - sin_a * 3, 4.2, 0.2, 0.88, 1.0, 0.95);
+            } else if (unit.unit_type == .Scorpion) {
+                // Main gun + side-mounted crimson rocket pod!
+                sprite_renderer_draw_line(renderer, ctx, sx, sy, sx + cos_a * barrel_len, sy + sin_a * barrel_len, 3.5, 0.22, 0.22, 0.25, 1.0);
+                sprite_renderer_draw_filled_circle(renderer, ctx, sx + perp_x * 6.5, sy + perp_y * 6.5, 3.6, 0.92, 0.38, 0.14, 1.0);
+            } else {
+                // Crusader / Battlemaster / standard main battle tank cannon
+                sprite_renderer_draw_line(renderer, ctx, sx, sy, sx + cos_a * barrel_len, sy + sin_a * barrel_len, 3.8, 0.22, 0.22, 0.25, 1.0);
             }
         }
 
