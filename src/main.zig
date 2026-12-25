@@ -6140,6 +6140,48 @@ fn renderMinimap(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
         sprite_renderer_draw_selection_circle(renderer, ctx, px, py, r, 1.0, 0.2, 0.15, 0.95);
     }
 
+    // Active Generals Powers & Incoming Artillery tactical rings on minimap!
+    if (state.powers.reveal.is_active) {
+        const rx = mx + 5 + state.powers.reveal.x * scale_x;
+        const ry = my + 5 + state.powers.reveal.y * scale_y;
+        sprite_renderer_draw_selection_circle(renderer, ctx, rx, ry, state.powers.reveal.radius * scale_x, 0.2, 0.88, 1.0, 0.85);
+    }
+    if (state.powers.repair_pulse.is_active) {
+        const rx = mx + 5 + state.powers.repair_pulse.x * scale_x;
+        const ry = my + 5 + state.powers.repair_pulse.y * scale_y;
+        sprite_renderer_draw_selection_circle(renderer, ctx, rx, ry, state.powers.repair_pulse.radius * scale_x, 0.25, 1.0, 0.5, 0.9);
+    }
+    if (state.powers.strike.is_active) {
+        const sx_m = mx + 5 + state.powers.strike.x * scale_x;
+        const sy_m = my + 5 + state.powers.strike.y * scale_y;
+        sprite_renderer_draw_selection_circle(renderer, ctx, sx_m, sy_m, 110.0 * scale_x, 1.0, 0.52, 0.14, 0.95);
+    }
+    if (state.ai_strike.is_active) {
+        const ax_m = mx + 5 + state.ai_strike.x * scale_x;
+        const ay_m = my + 5 + state.ai_strike.y * scale_y;
+        sprite_renderer_draw_selection_circle(renderer, ctx, ax_m, ay_m, state.ai_strike.radius * scale_x, 1.0, 0.18, 0.12, 0.98);
+    }
+
+    // Selected patrolling units' guard routes on minimap
+    for (state.selected_units[0..state.selected_unit_count]) |u_idx| {
+        if (state.game_state.unit_manager.getUnitConst(u_idx)) |u| {
+            if (!u.is_alive or !u.patrol_active) continue;
+            sprite_renderer_draw_line(
+                renderer,
+                ctx,
+                mx + 5 + u.patrol_ax * scale_x,
+                my + 5 + u.patrol_ay * scale_y,
+                mx + 5 + u.patrol_bx * scale_x,
+                my + 5 + u.patrol_by * scale_y,
+                1.5,
+                0.22,
+                0.88,
+                1.0,
+                0.75,
+            );
+        }
+    }
+
     // Buildings
     for (state.game_state.building_manager.buildings[0..state.game_state.building_manager.count]) |building| {
         if (building.health <= 0) continue;
