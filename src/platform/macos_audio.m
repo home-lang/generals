@@ -169,7 +169,7 @@ bool macos_audio_is_muted(void) {
     return g_audioMuted ? true : false;
 }
 
-void macos_audio_play_wav(const char *filename, float volume, uint32_t cooldown_slot, float min_interval_sec) {
+void macos_audio_play_wav_spatial(const char *filename, float volume, float pan, float rate, uint32_t cooldown_slot, float min_interval_sec) {
     if (!filename || g_audioMuted) return;
 
     @autoreleasepool {
@@ -214,10 +214,19 @@ void macos_audio_play_wav(const char *filename, float volume, uint32_t cooldown_
         if (!player || error) return;
 
         player.volume = fmaxf(0.0f, fminf(1.0f, volume * g_masterVolume));
+        player.pan = fmaxf(-0.85f, fminf(0.85f, pan));
+        if (fabsf(rate - 1.0f) > 0.005f) {
+            player.enableRate = YES;
+            player.rate = fmaxf(0.85f, fminf(1.15f, rate));
+        }
         if ([player play]) {
             [g_voices addObject:player];
         }
     }
+}
+
+void macos_audio_play_wav(const char *filename, float volume, uint32_t cooldown_slot, float min_interval_sec) {
+    macos_audio_play_wav_spatial(filename, volume, 0.0f, 1.0f, cooldown_slot, min_interval_sec);
 }
 
 void macos_audio_shutdown(void) {

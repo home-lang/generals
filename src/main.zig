@@ -122,6 +122,7 @@ extern fn macos_audio_set_master_volume(vol: f32) void;
 extern fn macos_audio_get_master_volume() f32;
 extern fn macos_audio_set_music_duck(ducked: bool) void;
 extern fn macos_audio_play_wav(filename: [*:0]const u8, volume: f32, cooldown_slot: u32, min_interval_sec: f32) void;
+extern fn macos_audio_play_wav_spatial(filename: [*:0]const u8, volume: f32, pan: f32, rate: f32, cooldown_slot: u32, min_interval_sec: f32) void;
 extern fn macos_audio_play_music(rel_path: [*:0]const u8, volume: f32, loop: bool) void;
 extern fn macos_audio_stop_music() void;
 extern fn macos_audio_shutdown() void;
@@ -181,6 +182,50 @@ fn playEndMusic(faction: game.Faction, victory: bool) void {
         .GLA => if (victory) "music/End_GLA.mp3" else "music/End_GLAf.mp3",
     };
     macos_audio_play_music(track, 0.3, false);
+}
+
+fn playAudioCueAt(cue: AudioCue, faction: game.Faction, world_x: f32, world_y: f32, state: *MainState) void {
+    const sx = state.worldToScreenX(world_x);
+    const sy = state.worldToScreenY(world_y);
+    const vw = @max(1.0, state.viewport_w);
+    const vh = @max(1.0, state.viewport_h);
+    const pan = std.math.clamp((sx / vw) * 2.0 - 1.0, -0.85, 0.85);
+    // Smooth distance attenuation for off-screen firefights
+    const ox = if (sx < 0) -sx else if (sx > vw) sx - vw else 0.0;
+    const oy = if (sy < 0) -sy else if (sy > vh) sy - vh else 0.0;
+    const off_dist = @sqrt(ox * ox + oy * oy);
+    const atten = std.math.clamp(1.0 - off_dist / 900.0, 0.30, 1.0);
+    const rate = 0.94 + state.nextRandFloat() * 0.12;
+
+    switch (cue) {
+        .WeaponFire => {
+            const lines = [_][*:0]const u8{ "iranweaa2.wav", "iranweab2.wav", "idiufire.wav" };
+            g_voice_cycle +%= 1;
+            macos_audio_play_wav_spatial(lines[g_voice_cycle % lines.len], 0.22 * atten, pan, rate, 0, 0.09);
+        },
+        .WeaponShell => {
+            const lines = [_][*:0]const u8{ "vbatweaa.wav", "vbatweab.wav", "vbatweac.wav" };
+            g_voice_cycle +%= 1;
+            macos_audio_play_wav_spatial(lines[g_voice_cycle % lines.len], 0.34 * atten, pan, rate, 16, 0.12);
+        },
+        .WeaponRocket => {
+            const lines = [_][*:0]const u8{ "vcomweaa.wav", "vcomweab.wav", "vrocweaa.wav" };
+            g_voice_cycle +%= 1;
+            macos_audio_play_wav_spatial(lines[g_voice_cycle % lines.len], 0.30 * atten, pan, rate, 17, 0.13);
+        },
+        .WeaponLaser => macos_audio_play_wav_spatial("iblasef.wav", 0.30 * atten, pan, rate, 18, 0.10),
+        .Explosion => {
+            const lines = [_][*:0]const u8{ "gexpfira.wav", "gexpfirb.wav", "gexpfirc.wav", "santexpl.wav" };
+            g_voice_cycle +%= 1;
+            macos_audio_play_wav_spatial(lines[g_voice_cycle % lines.len], 0.44 * atten, pan, rate, 1, 0.14);
+        },
+        .BuildingDestroyed => {
+            const lines = [_][*:0]const u8{ "gbuidiea.wav", "gbuidieb.wav", "gbuidiec.wav" };
+            g_voice_cycle +%= 1;
+            macos_audio_play_wav_spatial(lines[g_voice_cycle % lines.len], 0.65 * atten, pan, 0.96 + state.nextRandFloat() * 0.08, 2, 0.25);
+        },
+        else => playAudioCue(cue, faction),
+    }
 }
 
 fn playAudioCue(cue: AudioCue, faction: game.Faction) void {
@@ -3319,7 +3364,7 @@ fn processCombat(state: *MainState, dt: f32) void {
                         .Rocket => .WeaponRocket,
                         .Laser => .WeaponLaser,
                     };
-                    playAudioCue(cue, state.game_state.player_faction);
+                    playAudioCueAt(cue, state.game_state.player_faction, ev.x, ev.y, state);
                 }
             },
             .UnitHit => {
@@ -3344,7 +3389,7 @@ fn processCombat(state: *MainState, dt: f32) void {
                 state.addCrater(ev.x, ev.y, ev.radius * 0.45);
                 if (visible) {
                     state.spawnExplosionBurst(ev.x, ev.y, 14);
-                    playAudioCue(.Explosion, state.game_state.player_faction);
+                    playAudioCueAt(.Explosion, state.game_state.player_faction, ev.x, ev.y, state);
                 }
                 if (ev.faction == state.game_state.player_faction) {
                     state.units_lost += 1;
@@ -3376,7 +3421,7 @@ fn processCombat(state: *MainState, dt: f32) void {
                 if (visible) {
                     state.spawnExplosionBurst(ev.x, ev.y, 26);
                     state.triggerShake(ev.x, ev.y, 6.0, 0.25);
-                    playAudioCue(.BuildingDestroyed, state.game_state.player_faction);
+                    playAudioCueAt(.BuildingDestroyed, state.game_state.player_faction, ev.x, ev.y, state);
                 }
                 if (ev.faction == state.game_state.player_faction) {
                     state.notifyEva("BUILDING LOST!", true);
@@ -3418,7 +3463,7 @@ fn processCombat(state: *MainState, dt: f32) void {
                 state.addLaserBeam(ev.x, ev.y, ev.x2, ev.y2);
                 if (visible) {
                     state.spawnExplosionBurst(ev.x2, ev.y2, 6);
-                    playAudioCue(.WeaponLaser, state.game_state.player_faction);
+                    playAudioCueAt(.WeaponLaser, state.game_state.player_faction, ev.x, ev.y, state);
                 }
             },
             .SalvageBonus => {
