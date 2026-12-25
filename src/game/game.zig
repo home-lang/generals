@@ -11,6 +11,7 @@ pub const ai = @import("ai.zig");
 pub const resources = @import("resources.zig");
 pub const construction = @import("construction.zig");
 pub const victory = @import("victory.zig");
+pub const powers = @import("powers.zig");
 
 // Re-export commonly used types at top level
 pub const WORLD_WIDTH = types.WORLD_WIDTH;
@@ -67,6 +68,9 @@ pub const VictoryChecker = victory.VictoryChecker;
 pub const GameResult = victory.GameResult;
 pub const VictoryCondition = victory.VictoryCondition;
 
+pub const GeneralsPowers = powers.GeneralsPowers;
+pub const PowerKind = powers.PowerKind;
+
 test {
     _ = types;
     _ = units;
@@ -78,4 +82,5 @@ test {
     _ = resources;
     _ = construction;
     _ = victory;
+    _ = powers;
 }

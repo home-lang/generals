@@ -57,6 +57,9 @@ const MacOSWindow = extern struct {
     key_e_pressed: bool,
     key_z_pressed: bool,
     key_c_pressed: bool,
+    key_v_pressed: bool,
+    key_b_pressed: bool,
+    key_n_pressed: bool,
     key_plus_pressed: bool,
     key_minus_pressed: bool,
     key_enter_pressed: bool,
@@ -372,8 +375,9 @@ const MainState = struct {
     // Construction
     construction_manager: game.ConstructionManager,
 
-    // Victory conditions
+    // Victory conditions & Generals Powers
     victory_checker: game.VictoryChecker,
+    powers: game.GeneralsPowers,
 
     // Timing
     is_running: bool,
@@ -428,6 +432,7 @@ const MainState = struct {
             .worker_manager = game.WorkerManager.init(),
             .construction_manager = game.ConstructionManager.init(),
             .victory_checker = game.VictoryChecker.init(),
+            .powers = game.GeneralsPowers.init(.USA),
             .is_running = true,
             .frame_count = 0,
         };
@@ -495,6 +500,7 @@ const MainState = struct {
 
         self.construction_manager = game.ConstructionManager.init();
         self.victory_checker = game.VictoryChecker.init();
+        self.powers = game.GeneralsPowers.init(faction);
         self.match_time = 0;
         self.units_trained = 0;
         self.enemies_destroyed = 0;
@@ -958,6 +964,65 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
     const world_y = state.screenToWorldY(mouse_y);
     const hud_top: f32 = state.viewport_h - 100.0;
 
+    // Generals Powers hotkeys (V = Spy Satellite, B = Faction Strike) & N = Next Music Track
+    if (window.key_n_pressed) {
+        playFactionMusic(state.game_state.player_faction, state.music_track);
+        state.music_track +%= 1;
+        state.notifyEva("SWITCHED MUSIC TRACK", false);
+    }
+    if (window.key_v_pressed) {
+        if (state.powers.beginTargeting(.SpySatellite)) {
+            state.attack_move_mode = false;
+            state.notifyEva("SPY SATELLITE: CLICK TARGET LOCATION", false);
+        } else {
+            state.notifyEva("SPY SATELLITE RECHARGING", true);
+        }
+    }
+    if (window.key_b_pressed) {
+        if (state.powers.beginTargeting(.FactionStrike)) {
+            state.attack_move_mode = false;
+            state.notifyEva("GENERAL'S STRIKE: CLICK TARGET LOCATION", false);
+        } else {
+            state.notifyEva("GENERAL'S STRIKE RECHARGING", true);
+        }
+    }
+
+    // Handle General's Power targeting mode
+    if (state.powers.targeting != null) {
+        if (right_clicked or window.key_escape_pressed) {
+            state.powers.cancelTargeting();
+            return;
+        }
+        if (left_clicked) {
+            var target_wx = world_x;
+            var target_wy = world_y;
+            var valid_click = mouse_y > 40 and mouse_y < hud_top and !in_minimap;
+            if (in_minimap) {
+                const inner_x = std.math.clamp((mouse_x - (mm.x + 5.0)) / (mm.w - 10.0), 0.0, 1.0);
+                const inner_y = std.math.clamp((mouse_y - (mm.y + 5.0)) / (mm.h - 10.0), 0.0, 1.0);
+                target_wx = inner_x * game.WORLD_WIDTH;
+                target_wy = inner_y * game.WORLD_HEIGHT;
+                valid_click = true;
+            }
+            if (valid_click) {
+                if (state.powers.activateAt(target_wx, target_wy, &state.game_state.unit_manager)) |kind| {
+                    switch (kind) {
+                        .SpySatellite => {
+                            state.notifyEva("SPY SATELLITE ONLINE!", false);
+                            playAudioCue(.RadarPing, state.game_state.player_faction);
+                        },
+                        .FactionStrike => {
+                            state.notifyEva("GENERAL'S STRIKE LAUNCHED!", true);
+                            playAudioCue(.AirRaid, state.game_state.player_faction);
+                            state.addOrderMarker(target_wx, target_wy, true);
+                        },
+                    }
+                }
+            }
+        }
+        return;
+    }
+
     // Handle placement mode
     if (state.construction_manager.isPlacing()) {
         if (left_clicked and mouse_y > 40 and mouse_y < hud_top and !in_minimap) {
@@ -1145,8 +1210,21 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                 }
             }
         } else if (mouse_y >= hud_top) {
-            // Check build buttons
-            if (state.game_state.selected_building_index) |bld_idx| {
+            // Check Generals Powers HUD buttons (right of inspector)
+            const pwr_x: f32 = 866;
+            if (mouse_x >= pwr_x and mouse_x <= pwr_x + 92) {
+                if (state.powers.beginTargeting(.SpySatellite)) {
+                    state.notifyEva("SPY SATELLITE: CLICK TARGET", false);
+                } else {
+                    state.notifyEva("SPY SATELLITE RECHARGING", true);
+                }
+            } else if (mouse_x >= pwr_x + 98 and mouse_x <= pwr_x + 190) {
+                if (state.powers.beginTargeting(.FactionStrike)) {
+                    state.notifyEva("GENERAL'S STRIKE: CLICK TARGET", false);
+                } else {
+                    state.notifyEva("GENERAL'S STRIKE RECHARGING", true);
+                }
+            } else if (state.game_state.selected_building_index) |bld_idx| {
                 if (state.game_state.building_manager.getBuilding(bld_idx)) |building| {
                     handleBuildButtonClick(state, building, bld_idx, mouse_x);
                 }
@@ -1362,6 +1440,14 @@ fn updateGame(state: *MainState, dt: f32) void {
         );
     }
 
+    // Update Generals Powers & apply active strike damage
+    if (state.powers.update(dt, &state.game_state.unit_manager, &state.game_state.building_manager)) |ev| {
+        state.addExplosion(ev.x, ev.y, ev.radius * 0.85);
+        playAudioCue(.SuperweaponImpact, state.game_state.player_faction);
+        state.enemies_destroyed += ev.kills;
+        state.buildings_destroyed += ev.buildings_razed;
+    }
+
     // Update fog of war
     updateFogOfWar(state);
 
@@ -1435,6 +1521,9 @@ fn updateFogOfWar(state: *MainState) void {
             state.fog_of_war.revealArea(building.centerX(), building.centerY(), stats.vision);
         }
     }
+
+    // Reveal active Spy Satellite / strike zones
+    state.powers.applyRevealToFog(&state.fog_of_war);
 }
 
 fn findDropoffBuilding(state: *const MainState, faction: game.Faction, x: f32, y: f32) ?usize {
@@ -1677,6 +1766,7 @@ fn processCombat(state: *MainState, dt: f32) void {
                     playAudioCue(.UnitLost, state.game_state.player_faction);
                 } else {
                     state.enemies_destroyed += 1;
+                    state.powers.onEnemyKilled(2.5);
                 }
             },
             .BuildingDestroyed => {
@@ -1687,6 +1777,7 @@ fn processCombat(state: *MainState, dt: f32) void {
                     playAudioCue(.BuildingLost, state.game_state.player_faction);
                 } else {
                     state.buildings_destroyed += 1;
+                    state.powers.onEnemyKilled(6.0);
                 }
                 if (state.game_state.selected_building_index) |sel_idx| {
                     if (state.game_state.building_manager.getBuildingConst(sel_idx)) |b| {
@@ -1837,8 +1928,23 @@ fn renderGame(renderer: *SpriteRenderer, state: *const MainState) void {
     // Building placement ghost (render on top)
     renderPlacementGhost(renderer, &ctx, state);
 
-    // Attack-move cursor crosshair
-    if (state.attack_move_mode) {
+    // Attack-move or General's Power targeting cursor
+    if (state.powers.targeting) |kind| {
+        const mx = state.current_mouse_x;
+        const my = state.current_mouse_y;
+        const pulse: f32 = 0.75 + 0.25 * @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.2);
+        if (kind == .SpySatellite) {
+            sprite_renderer_draw_selection_circle(renderer, &ctx, mx, my, 42, 0.2, 0.85, 1.0, pulse);
+            sprite_renderer_draw_selection_circle(renderer, &ctx, mx, my, 16, 0.2, 0.85, 1.0, 0.95);
+            sprite_renderer_draw_line(renderer, &ctx, mx - 50, my, mx + 50, my, 2.0, 0.2, 0.85, 1.0, 0.85);
+            sprite_renderer_draw_line(renderer, &ctx, mx, my - 50, mx, my + 50, 2.0, 0.2, 0.85, 1.0, 0.85);
+        } else {
+            sprite_renderer_draw_selection_circle(renderer, &ctx, mx, my, 72, 1.0, 0.22, 0.12, pulse);
+            sprite_renderer_draw_selection_circle(renderer, &ctx, mx, my, 28, 1.0, 0.75, 0.15, 0.95);
+            sprite_renderer_draw_line(renderer, &ctx, mx - 82, my, mx + 82, my, 2.5, 1.0, 0.22, 0.12, 0.9);
+            sprite_renderer_draw_line(renderer, &ctx, mx, my - 82, mx, my + 82, 2.5, 1.0, 0.22, 0.12, 0.9);
+        }
+    } else if (state.attack_move_mode) {
         const mx = state.current_mouse_x;
         const my = state.current_mouse_y;
         sprite_renderer_draw_selection_circle(renderer, &ctx, mx, my, 14, 1.0, 0.2, 0.15, 0.95);
@@ -2459,6 +2565,41 @@ fn renderEffects(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
             sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, 3.5, 1.0, 1.0, 0.95, alpha);
         }
     }
+
+    // Active Spy Satellite radar sweep ring
+    if (state.powers.reveal.is_active) {
+        const rev = state.powers.reveal;
+        const sx = state.worldToScreenX(rev.x);
+        const sy = state.worldToScreenY(rev.y);
+        const sweep_ang = @as(f32, @floatFromInt(state.frame_count)) * 0.08;
+        sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, rev.radius, 0.18, 0.82, 1.0, 0.55);
+        sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, rev.radius * 0.5, 0.18, 0.82, 1.0, 0.3);
+        sprite_renderer_draw_line(renderer, ctx, sx, sy, sx + @cos(sweep_ang) * rev.radius, sy + @sin(sweep_ang) * rev.radius, 3.0, 0.25, 0.95, 1.0, 0.7);
+    }
+
+    // Active Faction Superweapon Strike visuals!
+    if (state.powers.strike.is_active) {
+        const st = state.powers.strike;
+        const progress = 1.0 - (st.timer / st.max_timer);
+        if (st.faction == .USA) {
+            // Sweeping USA Particle Cannon orbital beam from the sky!
+            const bx = state.worldToScreenX(st.x + @cos(progress * 6.28) * 32.0);
+            const by = state.worldToScreenY(st.y + @sin(progress * 6.28) * 24.0);
+            sprite_renderer_draw_line(renderer, ctx, bx, 0, bx, by, 32.0, 0.15, 0.72, 1.0, 0.45);
+            sprite_renderer_draw_line(renderer, ctx, bx, 0, bx, by, 14.0, 0.65, 0.95, 1.0, 0.85);
+            sprite_renderer_draw_line(renderer, ctx, bx, 0, bx, by, 5.0, 1.0, 1.0, 1.0, 1.0);
+            sprite_renderer_draw_filled_circle(renderer, ctx, bx, by, 34.0, 0.3, 0.88, 1.0, 0.65);
+            sprite_renderer_draw_filled_circle(renderer, ctx, bx, by, 16.0, 1.0, 1.0, 1.0, 0.95);
+            sprite_renderer_draw_selection_circle(renderer, ctx, bx, by, 72.0, 0.35, 0.92, 1.0, 0.8);
+        } else {
+            // China Nuclear Barrage / GLA Scud Strike fiery shockwave zone
+            const sx = state.worldToScreenX(st.x);
+            const sy = state.worldToScreenY(st.y);
+            const ring_r = 24.0 + @mod(progress * 4.0, 1.0) * 110.0;
+            sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, ring_r, 1.0, 0.45, 0.1, 0.85);
+            sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, 38.0 * (1.0 - progress * 0.5), 1.0, 0.55, 0.1, 0.4);
+        }
+    }
 }
 
 fn renderGameOverOverlay(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
@@ -2654,6 +2795,56 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
         drawText(renderer, ctx, insp_x + 12, insp_y + 14, "SELECT UNITS OR BASE", 1.5, 0.72, 0.76, 0.84, 1.0);
         drawText(renderer, ctx, insp_x + 12, insp_y + 38, "SPACE: BASE | TAB: CYCLE", 1.25, 0.58, 0.64, 0.72, 1.0);
         drawText(renderer, ctx, insp_x + 12, insp_y + 56, "P: PAUSE | F: FOG | M: MUTE", 1.25, 0.58, 0.64, 0.72, 1.0);
+    }
+
+    // Generals Powers HUD Buttons (right of inspector)
+    const pwr_x: f32 = 866;
+    const pwr_y: f32 = vh - 96;
+    if (pwr_x + 195 < vw - 215) {
+        // Button 1: [V] Spy Satellite
+        const spy_rdy = state.powers.spyReady();
+        const spy_fill = 1.0 - (state.powers.spy_cooldown / state.powers.spy_max_cooldown);
+        sprite_renderer_draw_rect(renderer, ctx, pwr_x, pwr_y, 92, 88, if (spy_rdy) 0.2 else 0.22, if (spy_rdy) 0.78 else 0.25, if (spy_rdy) 0.95 else 0.3, 1.0);
+        sprite_renderer_draw_rect(renderer, ctx, pwr_x + 2, pwr_y + 2, 88, 84, 0.09, 0.14, 0.2, 1.0);
+        sprite_renderer_draw_rect(renderer, ctx, pwr_x + 2, pwr_y + 2 + 84 * (1.0 - spy_fill), 88, 84 * spy_fill, 0.1, 0.32, 0.45, 0.55);
+        drawText(renderer, ctx, pwr_x + 6, pwr_y + 6, "V", 1.3, 0.5, 0.92, 1.0, 1.0);
+        drawTextCentered(renderer, ctx, pwr_x + 46, pwr_y + 28, "SPY SAT", 1.3, 0.95, 0.98, 1.0, 1.0);
+        drawTextCentered(renderer, ctx, pwr_x + 46, pwr_y + 44, "RECON", 1.15, 0.7, 0.85, 0.95, 1.0);
+        if (spy_rdy) {
+            drawTextCentered(renderer, ctx, pwr_x + 46, pwr_y + 66, "READY", 1.25, 0.25, 1.0, 0.45, 1.0);
+        } else {
+            var cd1: [16]u8 = undefined;
+            const cd1_str = std.fmt.bufPrint(&cd1, "{d:.0}S", .{@ceil(state.powers.spy_cooldown)}) catch "";
+            drawTextCentered(renderer, ctx, pwr_x + 46, pwr_y + 66, cd1_str, 1.3, 0.95, 0.75, 0.25, 1.0);
+        }
+
+        // Button 2: [B] Faction Strike
+        const st_x = pwr_x + 98;
+        const st_rdy = state.powers.strikeReady();
+        const st_fill = 1.0 - (state.powers.strike_cooldown / state.powers.strike_max_cooldown);
+        sprite_renderer_draw_rect(renderer, ctx, st_x, pwr_y, 92, 88, if (st_rdy) 1.0 else 0.3, if (st_rdy) 0.45 else 0.22, if (st_rdy) 0.15 else 0.22, 1.0);
+        sprite_renderer_draw_rect(renderer, ctx, st_x + 2, pwr_y + 2, 88, 84, 0.18, 0.09, 0.09, 1.0);
+        sprite_renderer_draw_rect(renderer, ctx, st_x + 2, pwr_y + 2 + 84 * (1.0 - st_fill), 88, 84 * st_fill, 0.48, 0.18, 0.1, 0.55);
+        drawText(renderer, ctx, st_x + 6, pwr_y + 6, "B", 1.3, 1.0, 0.75, 0.3, 1.0);
+        const st_l1: []const u8 = switch (state.game_state.player_faction) {
+            .USA => "PARTICLE",
+            .China => "NUKE",
+            .GLA => "SCUD",
+        };
+        const st_l2: []const u8 = switch (state.game_state.player_faction) {
+            .USA => "CANNON",
+            .China => "BARRAGE",
+            .GLA => "AMBUSH",
+        };
+        drawTextCentered(renderer, ctx, st_x + 46, pwr_y + 28, st_l1, 1.25, 1.0, 0.94, 0.86, 1.0);
+        drawTextCentered(renderer, ctx, st_x + 46, pwr_y + 44, st_l2, 1.2, 0.98, 0.78, 0.45, 1.0);
+        if (st_rdy) {
+            drawTextCentered(renderer, ctx, st_x + 46, pwr_y + 66, "READY!", 1.25, 1.0, 0.85, 0.2, 1.0);
+        } else {
+            var cd2: [16]u8 = undefined;
+            const cd2_str = std.fmt.bufPrint(&cd2, "{d:.0}S", .{@ceil(state.powers.strike_cooldown)}) catch "";
+            drawTextCentered(renderer, ctx, st_x + 46, pwr_y + 66, cd2_str, 1.3, 0.95, 0.65, 0.25, 1.0);
+        }
     }
 
     // Minimap (drawn above control bar corner)

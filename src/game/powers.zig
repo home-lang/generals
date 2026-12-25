@@ -1,0 +1,288 @@
+// Generals Powers & Tactical Superweapon Strikes
+const std = @import("std");
+const types = @import("types.zig");
+const units = @import("units.zig");
+const buildings = @import("buildings.zig");
+const fog = @import("fog.zig");
+
+pub const PowerKind = enum {
+    SpySatellite,
+    FactionStrike,
+};
+
+pub const ActiveReveal = struct {
+    x: f32,
+    y: f32,
+    radius: f32,
+    timer: f32,
+    max_timer: f32,
+    is_active: bool,
+};
+
+pub const ActiveStrike = struct {
+    x: f32,
+    y: f32,
+    faction: types.Faction,
+    timer: f32,
+    max_timer: f32,
+    tick_timer: f32,
+    is_active: bool,
+};
+
+pub const PowerStrikeEvent = struct {
+    x: f32,
+    y: f32,
+    radius: f32,
+    is_beam: bool,
+    kills: u32,
+    buildings_razed: u32,
+};
+
+pub const GeneralsPowers = struct {
+    faction: types.Faction,
+    spy_cooldown: f32,
+    spy_max_cooldown: f32,
+    strike_cooldown: f32,
+    strike_max_cooldown: f32,
+    targeting: ?PowerKind,
+    reveal: ActiveReveal,
+    strike: ActiveStrike,
+
+    pub fn init(faction: types.Faction) GeneralsPowers {
+        return .{
+            .faction = faction,
+            .spy_cooldown = 0.0, // Ready at start!
+            .spy_max_cooldown = 30.0,
+            .strike_cooldown = 18.0, // Available quickly for exciting skirmishes
+            .strike_max_cooldown = 60.0,
+            .targeting = null,
+            .reveal = .{ .x = 0, .y = 0, .radius = 380, .timer = 0, .max_timer = 15.0, .is_active = false },
+            .strike = .{ .x = 0, .y = 0, .faction = faction, .timer = 0, .max_timer = 4.0, .tick_timer = 0, .is_active = false },
+        };
+    }
+
+    pub fn strikeName(self: *const GeneralsPowers) []const u8 {
+        return switch (self.faction) {
+            .USA => "PARTICLE BEAM",
+            .China => "NUKE BARRAGE",
+            .GLA => "SCUD AMBUSH",
+        };
+    }
+
+    pub fn spyReady(self: *const GeneralsPowers) bool {
+        return self.spy_cooldown <= 0.0;
+    }
+
+    pub fn strikeReady(self: *const GeneralsPowers) bool {
+        return self.strike_cooldown <= 0.0;
+    }
+
+    /// Reward aggressive combat by shaving cooldown off General's Strike
+    pub fn onEnemyKilled(self: *GeneralsPowers, seconds: f32) void {
+        self.strike_cooldown = @max(0.0, self.strike_cooldown - seconds);
+    }
+
+    pub fn beginTargeting(self: *GeneralsPowers, kind: PowerKind) bool {
+        const ready = switch (kind) {
+            .SpySatellite => self.spyReady(),
+            .FactionStrike => self.strikeReady(),
+        };
+        if (!ready) return false;
+        self.targeting = kind;
+        return true;
+    }
+
+    pub fn cancelTargeting(self: *GeneralsPowers) void {
+        self.targeting = null;
+    }
+
+    pub fn activateAt(
+        self: *GeneralsPowers,
+        world_x: f32,
+        world_y: f32,
+        unit_manager: *units.UnitManager,
+    ) ?PowerKind {
+        const kind = self.targeting orelse return null;
+        const cx = std.math.clamp(world_x, 40.0, types.WORLD_WIDTH - 40.0);
+        const cy = std.math.clamp(world_y, 40.0, types.WORLD_HEIGHT - 40.0);
+        self.targeting = null;
+
+        switch (kind) {
+            .SpySatellite => {
+                self.spy_cooldown = self.spy_max_cooldown;
+                self.reveal = .{
+                    .x = cx,
+                    .y = cy,
+                    .radius = 390.0,
+                    .timer = 15.0,
+                    .max_timer = 15.0,
+                    .is_active = true,
+                };
+            },
+            .FactionStrike => {
+                self.strike_cooldown = self.strike_max_cooldown;
+                const duration: f32 = switch (self.faction) {
+                    .USA => 4.2,
+                    .China => 2.6,
+                    .GLA => 1.8,
+                };
+                self.strike = .{
+                    .x = cx,
+                    .y = cy,
+                    .faction = self.faction,
+                    .timer = duration,
+                    .max_timer = duration,
+                    .tick_timer = 0.01,
+                    .is_active = true,
+                };
+                // GLA Rebel Ambush immediately drops 4 veteran Rebels into the target zone!
+                if (self.faction == .GLA) {
+                    const offsets = [_][2]f32{ .{ -28, -22 }, .{ 28, -22 }, .{ -28, 22 }, .{ 28, 22 } };
+                    for (offsets) |off| {
+                        var rebel = units.Unit.create(cx + off[0], cy + off[1], .GLA, .Infantry);
+                        _ = rebel.addKill();
+                        _ = rebel.addKill(); // Veteran Rebels!
+                        _ = unit_manager.addUnit(rebel);
+                    }
+                }
+            },
+        }
+        return kind;
+    }
+
+    pub fn applyRevealToFog(self: *const GeneralsPowers, fow: *fog.FogOfWar) void {
+        if (self.reveal.is_active) {
+            fow.revealArea(self.reveal.x, self.reveal.y, self.reveal.radius);
+        }
+        if (self.strike.is_active) {
+            fow.revealArea(self.strike.x, self.strike.y, 240.0);
+        }
+    }
+
+    pub fn update(
+        self: *GeneralsPowers,
+        dt: f32,
+        unit_manager: *units.UnitManager,
+        building_manager: *buildings.BuildingManager,
+    ) ?PowerStrikeEvent {
+        if (self.spy_cooldown > 0) self.spy_cooldown = @max(0.0, self.spy_cooldown - dt);
+        if (self.strike_cooldown > 0) self.strike_cooldown = @max(0.0, self.strike_cooldown - dt);
+
+        if (self.reveal.is_active) {
+            self.reveal.timer -= dt;
+            if (self.reveal.timer <= 0) {
+                self.reveal.is_active = false;
+            }
+        }
+
+        if (!self.strike.is_active) return null;
+
+        self.strike.timer -= dt;
+        self.strike.tick_timer -= dt;
+        if (self.strike.timer <= 0) {
+            self.strike.is_active = false;
+            return null;
+        }
+
+        if (self.strike.tick_timer > 0) return null;
+
+        var ev: PowerStrikeEvent = .{
+            .x = self.strike.x,
+            .y = self.strike.y,
+            .radius = 90.0,
+            .is_beam = self.strike.faction == .USA,
+            .kills = 0,
+            .buildings_razed = 0,
+        };
+
+        switch (self.strike.faction) {
+            .USA => {
+                // Continuous sweeping Particle Cannon beam
+                self.strike.tick_timer = 0.25;
+                const progress = 1.0 - (self.strike.timer / self.strike.max_timer);
+                ev.x = self.strike.x + @cos(progress * 6.28) * 32.0;
+                ev.y = self.strike.y + @sin(progress * 6.28) * 24.0;
+                ev.radius = 78.0;
+                applyAreaDamage(ev.x, ev.y, ev.radius, 52.0, self.strike.faction, unit_manager, building_manager, &ev);
+            },
+            .China => {
+                // Heavy Nuclear Artillery Barrage shells
+                self.strike.tick_timer = 0.5;
+                const idx: u32 = @intFromFloat((self.strike.max_timer - self.strike.timer) * 2.0);
+                const ang = @as(f32, @floatFromInt(idx)) * 1.45;
+                const rad: f32 = if (idx == 0) 0.0 else 58.0;
+                ev.x = self.strike.x + @cos(ang) * rad;
+                ev.y = self.strike.y + @sin(ang) * rad;
+                ev.radius = 120.0;
+                applyAreaDamage(ev.x, ev.y, ev.radius, 145.0, self.strike.faction, unit_manager, building_manager, &ev);
+            },
+            .GLA => {
+                // Scud cluster explosions
+                self.strike.tick_timer = 0.55;
+                const idx: u32 = @intFromFloat((self.strike.max_timer - self.strike.timer) * 2.0);
+                const ang = @as(f32, @floatFromInt(idx)) * 2.1;
+                ev.x = self.strike.x + @cos(ang) * 48.0;
+                ev.y = self.strike.y + @sin(ang) * 48.0;
+                ev.radius = 105.0;
+                applyAreaDamage(ev.x, ev.y, ev.radius, 115.0, self.strike.faction, unit_manager, building_manager, &ev);
+            },
+        }
+        return ev;
+    }
+};
+
+fn applyAreaDamage(
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    max_damage: f32,
+    source_faction: types.Faction,
+    unit_manager: *units.UnitManager,
+    building_manager: *buildings.BuildingManager,
+    ev: *PowerStrikeEvent,
+) void {
+    for (unit_manager.getUnits()) |*u| {
+        if (!u.is_alive or u.faction == source_faction) continue;
+        const d = u.distanceToPoint(cx, cy);
+        if (d <= radius) {
+            const falloff = 1.0 - (d / radius) * 0.45;
+            if (u.takeDamage(max_damage * falloff)) {
+                ev.kills += 1;
+            }
+        }
+    }
+    for (building_manager.getBuildings()) |*b| {
+        if (!b.is_alive or b.faction == source_faction) continue;
+        const d = b.distanceToPoint(cx, cy);
+        if (d <= radius) {
+            const falloff = 1.0 - (d / radius) * 0.35;
+            if (b.takeDamage(max_damage * 1.15 * falloff)) {
+                ev.buildings_razed += 1;
+            }
+        }
+    }
+}
+
+test "generals spy satellite reveals fog and particle cannon damages enemies" {
+    var gp = GeneralsPowers.init(.USA);
+    var fow = fog.FogOfWar.init();
+    var um = units.UnitManager.init();
+    var bm = buildings.BuildingManager.init();
+
+    try std.testing.expect(gp.beginTargeting(.SpySatellite));
+    try std.testing.expectEqual(PowerKind.SpySatellite, gp.activateAt(1000, 700, &um).?);
+    gp.applyRevealToFog(&fow);
+    try std.testing.expect(fow.isVisible(1000, 700));
+
+    gp.onEnemyKilled(30.0);
+    try std.testing.expect(gp.strikeReady());
+    const enemy_idx = um.addUnit(units.Unit.create(1000, 700, .China, .Infantry)).?;
+    try std.testing.expect(gp.beginTargeting(.FactionStrike));
+    _ = gp.activateAt(1000, 700, &um);
+
+    var step: usize = 0;
+    while (step < 20) : (step += 1) {
+        _ = gp.update(0.2, &um, &bm);
+    }
+    try std.testing.expect(!um.units[enemy_idx].is_alive);
+}
