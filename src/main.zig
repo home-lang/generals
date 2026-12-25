@@ -1284,6 +1284,31 @@ const MainState = struct {
         }
     }
 
+    /// Filter multi-unit squad selection by UnitType (exclude=false keeps only matching; exclude=true drops matching).
+    pub fn filterSelectionByType(self: *MainState, target_type: game.UnitType, exclude: bool) void {
+        var kept: [game.MAX_UNITS]usize = undefined;
+        var kept_n: usize = 0;
+        for (self.selected_units[0..self.selected_unit_count]) |idx| {
+            if (self.game_state.unit_manager.getUnit(idx)) |u| {
+                if (!u.is_alive) continue;
+                const match = u.unit_type == target_type;
+                if ((match and !exclude) or (!match and exclude)) {
+                    kept[kept_n] = idx;
+                    kept_n += 1;
+                } else {
+                    u.selected = false;
+                }
+            }
+        }
+        if (kept_n == 0) return;
+        for (0..kept_n) |i| {
+            self.selected_units[i] = kept[i];
+            if (self.game_state.unit_manager.getUnit(kept[i])) |u| u.selected = true;
+        }
+        self.selected_unit_count = kept_n;
+        self.game_state.selected_unit_index = kept[0];
+    }
+
     // Smart combat-priority box select: if the box contains combat units, exclude workers/dozers!
     pub fn selectUnitsInRect(self: *MainState, x1: f32, y1: f32, x2: f32, y2: f32) void {
         const min_x = @min(x1, x2);
@@ -2317,8 +2342,32 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                 }
             }
         } else if (mouse_y >= hud_top) {
-            // Check clickable inspector action buttons (driven by shared HudLayout!)
+            // Check clickable squad composition filter chips (Click = isolate type, Shift+Click = exclude type!)
             const insp_x = hud.insp_x;
+            const insp_y = state.viewport_h - 96.0;
+            if (state.selected_unit_count > 1 and mouse_x >= insp_x + 10.0 and mouse_x <= insp_x + hud.insp_w - 10.0 and mouse_y >= insp_y + 24.0 and mouse_y <= insp_y + 44.0) {
+                var counts: [12]u16 = @splat(0);
+                for (state.selected_units[0..state.selected_unit_count]) |u_idx| {
+                    if (state.game_state.unit_manager.getUnitConst(u_idx)) |u| {
+                        if (u.is_alive) counts[@intFromEnum(u.unit_type)] += 1;
+                    }
+                }
+                const chip_w: f32 = (hud.insp_w - 28.0) / 3.0;
+                var slot_i: usize = 0;
+                for (counts, 0..) |cnt, ti| {
+                    if (cnt == 0 or slot_i >= 3) continue;
+                    const cx0 = insp_x + 10.0 + @as(f32, @floatFromInt(slot_i)) * (chip_w + 4.0);
+                    if (mouse_x >= cx0 and mouse_x <= cx0 + chip_w) {
+                        const ut: game.UnitType = @enumFromInt(ti);
+                        state.filterSelectionByType(ut, shift);
+                        playAudioCue(.UnitSelect, state.game_state.player_faction);
+                        return;
+                    }
+                    slot_i += 1;
+                }
+            }
+
+            // Check clickable inspector action buttons (driven by shared HudLayout!)
             const insp_mid = insp_x + hud.insp_w * 0.5;
             const insp_btn_y: f32 = state.viewport_h - 46;
             if (mouse_x >= insp_x and mouse_x <= insp_x + hud.insp_w and mouse_y >= insp_btn_y and mouse_y <= insp_btn_y + 24) {
@@ -5681,17 +5730,31 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
             }
         }
         const short_names = [_][]const u8{ "INF", "TNK", "HUM", "CRU", "PAL", "COM", "BTM", "OVL", "TEC", "SCP", "QAD", "DZR" };
-        var comp_buf: [64]u8 = undefined;
-        var comp_len: usize = 0;
+        const chip_w: f32 = (insp_w - 28.0) / 3.0;
         var shown_types: usize = 0;
+        var hovered_chip = false;
         for (counts, 0..) |cnt, ti| {
             if (cnt == 0 or shown_types >= 3) continue;
-            const sep: []const u8 = if (comp_len > 0) " " else "";
-            const piece = std.fmt.bufPrint(comp_buf[comp_len..], "{s}{d}X{s}", .{ sep, cnt, short_names[ti] }) catch break;
-            comp_len += piece.len;
+            const cx0 = insp_x + 10.0 + @as(f32, @floatFromInt(shown_types)) * (chip_w + 4.0);
+            const cy0 = insp_y + 24.0;
+            const is_hov = state.current_mouse_x >= cx0 and state.current_mouse_x <= cx0 + chip_w and
+                state.current_mouse_y >= cy0 and state.current_mouse_y <= cy0 + 19.0;
+            if (is_hov) hovered_chip = true;
+            sprite_renderer_draw_rect(renderer, ctx, cx0, cy0, chip_w, 19.0, if (is_hov) 0.24 else 0.17, if (is_hov) 0.36 else 0.22, if (is_hov) 0.5 else 0.3, 0.96);
+            sprite_renderer_draw_rect(renderer, ctx, cx0, cy0, chip_w, 2.0, if (is_hov) 0.96 else 0.35, if (is_hov) 0.78 else 0.72, if (is_hov) 0.2 else 0.92, 0.9);
+            var cbuf: [16]u8 = undefined;
+            const clbl = std.fmt.bufPrint(&cbuf, "{d}X{s}", .{ cnt, short_names[ti] }) catch "";
+            drawTextCentered(renderer, ctx, cx0 + chip_w * 0.5, cy0 + 5.0, clbl, 1.05, 0.95, 0.96, 0.98, 1.0);
             shown_types += 1;
         }
-        drawText(renderer, ctx, insp_x + 10, insp_y + 28, comp_buf[0..comp_len], 1.15, 0.84, 0.88, 0.94, 1.0);
+        if (hovered_chip) {
+            const tip = "CLICK CHIP: ISOLATE TYPE  |  SHIFT+CLICK: EXCLUDE";
+            const tw = font.measureWidth(tip, 1.25) + 18.0;
+            const tx = std.math.clamp(insp_x + insp_w * 0.5 - tw * 0.5, 16.0, vw - tw - 16.0);
+            sprite_renderer_draw_rect(renderer, ctx, tx, vh - 128, tw, 21, 0.06, 0.08, 0.12, 0.94);
+            sprite_renderer_draw_rect(renderer, ctx, tx, vh - 128, tw, 2, 0.96, 0.78, 0.2, 0.95);
+            drawText(renderer, ctx, tx + 9, vh - 122, tip, 1.25, 0.95, 0.96, 0.98, 1.0);
+        }
 
         // Clickable ATK, HOLD, STOP buttons
         sprite_renderer_draw_rect(renderer, ctx, tri_x1, vh - 46, tri_btn_w, 22, if (state.attack_move_mode) 0.78 else 0.25, if (state.attack_move_mode) 0.2 else 0.3, 0.22, 1.0);
