@@ -1212,6 +1212,18 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
         cam_dx -= (mouse_x - prev_mouse_x);
         cam_dy -= (mouse_y - prev_mouse_y);
     }
+    // Smooth edge-of-screen RTS camera scrolling (only while cursor is inside content view)
+    if (!state.is_selecting and !state.is_minimap_dragging and
+        mouse_x >= 0 and mouse_x <= state.viewport_w and
+        mouse_y >= 0 and mouse_y <= state.viewport_h)
+    {
+        const edge: f32 = 12.0;
+        const edge_speed: f32 = 420.0;
+        if (mouse_x < edge) cam_dx -= edge_speed * dt;
+        if (mouse_x > state.viewport_w - edge) cam_dx += edge_speed * dt;
+        if (mouse_y < edge) cam_dy -= edge_speed * dt;
+        if (mouse_y > state.viewport_h - edge) cam_dy += edge_speed * dt;
+    }
     state.game_state.moveCamera(cam_dx, cam_dy, state.viewport_w, state.viewport_h);
 
     if (window.key_space_pressed or window.key_h_pressed) {
@@ -1235,6 +1247,14 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
 
     // Minimap interaction (left click/drag pans camera, right click orders units)
     const mm = state.getMinimapRect();
+    // Clickable Jump-to-Alert button above minimap when an attack ping is active
+    if (state.show_minimap and state.minimap_ping.is_active and left_clicked and
+        mouse_x >= mm.x and mouse_x <= mm.x + mm.w and
+        mouse_y >= mm.y - 28 and mouse_y <= mm.y - 4)
+    {
+        state.game_state.centerCameraOn(state.minimap_ping.x, state.minimap_ping.y, state.viewport_w, state.viewport_h);
+        return;
+    }
     const in_minimap = state.show_minimap and
         mouse_x >= mm.x and mouse_x <= mm.x + mm.w and
         mouse_y >= mm.y and mouse_y <= mm.y + mm.h;
@@ -2357,6 +2377,19 @@ fn updateConstruction(state: *MainState, dt: f32) void {
             if (state.game_state.player_money >= repair_cost) {
                 state.game_state.player_money -= repair_cost;
                 b.health = @min(b.max_health, b.health + repair_hp);
+                if (state.frame_count % 10 == 0) {
+                    state.spawnParticle(
+                        b.centerX() + (state.nextRandFloat() - 0.5) * b.width * 0.6,
+                        b.centerY() + (state.nextRandFloat() - 0.5) * b.height * 0.5,
+                        (state.nextRandFloat() - 0.5) * 20.0,
+                        -25.0,
+                        4.0,
+                        0.2,
+                        0.96,
+                        0.45,
+                        0.55,
+                    );
+                }
             } else {
                 b.is_repairing = false;
             }
@@ -3406,6 +3439,13 @@ fn renderBuildings(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const
             sprite_renderer_draw_filled_circle(renderer, ctx, cx - 4, cy - 2, 7, 1.0, 0.45, 0.08, pulse);
         }
 
+        // On-building production progress bar if this building is currently training the front queued unit
+        if (state.game_state.production_queue.count > 0 and state.game_state.production_queue.items[0].building_idx == i and building.faction == state.game_state.player_faction) {
+            const p = state.game_state.production_queue.getProgress();
+            sprite_renderer_draw_rect(renderer, ctx, sx, sy + building.height + 4, building.width, 5, 0.1, 0.12, 0.18, 0.9);
+            sprite_renderer_draw_rect(renderer, ctx, sx + 1, sy + building.height + 5, (building.width - 2) * p, 3, 0.25, 0.88, 1.0, 1.0);
+        }
+
         // Health bar
         if (state.show_health_bars) {
             const health_pct = building.health / building.max_health;
@@ -3827,17 +3867,40 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
     // Build buttons + tooltips
     renderBuildButtons(renderer, ctx, state);
 
-    // Production Queue Panel
+    // Production Queue Panel with visual queued unit chips
     if (state.game_state.production_queue.count > 0) {
         const progress = state.game_state.production_queue.getProgress();
         const front = state.game_state.production_queue.items[0];
         const uname = game.types.getUnitName(front.unit_type, state.game_state.player_faction);
         var qbuf: [48]u8 = undefined;
-        const qlabel = std.fmt.bufPrint(&qbuf, "{s} (X{d})", .{ uname, state.game_state.production_queue.count }) catch uname;
-        drawText(renderer, ctx, 446, vh - 94, qlabel, 1.4, 0.88, 0.94, 1.0, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, 446, vh - 76, 134, 16, 0.18, 0.19, 0.24, 1.0);
-        sprite_renderer_draw_rect(renderer, ctx, 448, vh - 74, 130 * progress, 12, 0.12, 0.86, 0.38, 1.0);
-        drawText(renderer, ctx, 446, vh - 54, "R-CLK TO CANCEL", 1.15, 0.65, 0.7, 0.76, 0.9);
+        const qlabel = std.fmt.bufPrint(&qbuf, "{s} ({d}%)", .{ uname, @as(u32, @intFromFloat(progress * 100.0)) }) catch uname;
+        drawText(renderer, ctx, 446, vh - 96, qlabel, 1.3, 0.88, 0.94, 1.0, 1.0);
+        sprite_renderer_draw_rect(renderer, ctx, 446, vh - 80, 136, 14, 0.18, 0.19, 0.24, 1.0);
+        sprite_renderer_draw_rect(renderer, ctx, 448, vh - 78, 132 * progress, 10, 0.12, 0.86, 0.38, 1.0);
+
+        // Mini chips for items in queue (up to 4 visible)
+        const show_n = @min(state.game_state.production_queue.count, 4);
+        for (0..show_n) |qi| {
+            const chip_x = 446 + @as(f32, @floatFromInt(qi)) * 34.0;
+            const chip_ut = state.game_state.production_queue.items[qi].unit_type;
+            const abbr: []const u8 = switch (chip_ut) {
+                .Infantry => "INF",
+                .Worker => "DZR",
+                .Humvee => "HMV",
+                .Crusader => "CRS",
+                .Paladin => "PAL",
+                .Comanche => "COM",
+                .Battlemaster => "BTM",
+                .Overlord => "OVL",
+                .Technical => "TEC",
+                .Scorpion => "SCP",
+                .QuadCannon => "QAD",
+                .Tank => "TNK",
+            };
+            sprite_renderer_draw_rect(renderer, ctx, chip_x, vh - 60, 31, 18, if (qi == 0) 0.18 else 0.14, if (qi == 0) 0.42 else 0.18, if (qi == 0) 0.28 else 0.24, 0.95);
+            drawTextCentered(renderer, ctx, chip_x + 15.5, vh - 55, abbr, 1.05, 0.95, 0.96, 0.98, 1.0);
+        }
+        drawText(renderer, ctx, 446, vh - 36, "R-CLK TO CANCEL", 1.1, 0.65, 0.7, 0.76, 0.9);
     }
 
     // Selected Unit / Squad / Building Inspector Panel
@@ -3978,6 +4041,14 @@ fn renderMinimap(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
     const my = mm.y;
     const mw = mm.w;
     const mh = mm.h;
+
+    // Clickable Jump-to-Alert banner above minimap during attack ping!
+    if (state.minimap_ping.is_active) {
+        const pulse: f32 = 0.65 + 0.35 * @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.28);
+        sprite_renderer_draw_rect(renderer, ctx, mx, my - 28, mw, 22, 0.85 * pulse, 0.14, 0.12, 0.95);
+        sprite_renderer_draw_rect(renderer, ctx, mx, my - 28, mw, 2, 1.0, 0.85, 0.2, 1.0);
+        drawTextCentered(renderer, ctx, mx + mw * 0.5, my - 22, "! JUMP TO ALERT !", 1.25, 1.0, 0.96, 0.92, 1.0);
+    }
 
     // Frame & desert terrain background
     sprite_renderer_draw_rect(renderer, ctx, mx - 2, my - 2, mw + 4, mh + 4, 0.45, 0.48, 0.55, 0.95);
