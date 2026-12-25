@@ -752,6 +752,20 @@ const MainState = struct {
         self.centerOnCommandCenter();
     }
 
+    pub fn savePreferences(self: *const MainState) void {
+        const vol_pct: u8 = @intFromFloat(@round(std.math.clamp(macos_audio_get_master_volume(), 0.0, 1.0) * 100.0));
+        const p = game.Preferences{
+            .faction = self.menu_faction,
+            .difficulty = self.menu_difficulty,
+            .map = self.menu_map,
+            .victory_mode = self.menu_victory_mode,
+            .fog_enabled = macos_window_show_fog_of_war(),
+            .muted = macos_audio_is_muted(),
+            .volume_pct = vol_pct,
+        };
+        p.save();
+    }
+
     pub fn notifyEva(self: *MainState, msg: []const u8, is_alert: bool) void {
         self.eva_message = msg;
         self.eva_timer = if (is_alert) 3.8 else 2.8;
@@ -1286,6 +1300,7 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
         const cy = state.viewport_h * 0.5;
         if (window.key_enter_pressed or window.key_space_pressed) {
             state.in_main_menu = false;
+            state.savePreferences();
             state.setupMatch(state.menu_faction, state.menu_difficulty);
             playAudioCue(.UnitSelect, state.menu_faction);
             return;
@@ -1352,6 +1367,7 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
             const launch_y = cy + 190;
             if (mouse_x >= launch_x and mouse_x <= launch_x + launch_w and mouse_y >= launch_y and mouse_y <= launch_y + launch_h) {
                 state.in_main_menu = false;
+                state.savePreferences();
                 state.setupMatch(state.menu_faction, state.menu_difficulty);
                 playAudioCue(.UnitSelect, state.menu_faction);
             }
@@ -1753,7 +1769,16 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
         }
         if (mouse_x >= state.viewport_w - 210 and mouse_x <= state.viewport_w - 115) {
             macos_audio_set_muted(!macos_audio_is_muted());
+            state.savePreferences();
             state.notifyEva(if (macos_audio_is_muted()) "AUDIO MUTED" else "AUDIO ENABLED", false);
+            return;
+        }
+        // Clickable Game Speed cycle pill (0.5X -> 1.0X -> 1.5X -> 2.0X) on far top-right
+        if (mouse_x >= state.viewport_w - 108 and mouse_x <= state.viewport_w - 6) {
+            const cur_spd = macos_window_get_game_speed();
+            const next_spd: f32 = if (cur_spd < 0.75) 1.0 else if (cur_spd < 1.25) 1.5 else if (cur_spd < 1.75) 2.0 else 0.5;
+            macos_window_set_game_speed(next_spd);
+            state.notifyEva(if (next_spd < 0.75) "SPEED: 0.5X SLOW" else if (next_spd < 1.25) "SPEED: 1.0X NORMAL" else if (next_spd < 1.75) "SPEED: 1.5X FAST" else "SPEED: 2.0X TURBO", false);
             return;
         }
     }
@@ -4452,9 +4477,20 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
         sprite_renderer_draw_rect(renderer, ctx, rx + 9, 26, (rw - 18) * xp_fill, 3, 0.96, 0.76, 0.18, 1.0);
     }
 
-    // Right side status: clickable INTEL, PAUSE & SFX pills, Speed & Match Timer
+    // Right side status: clickable INTEL, PAUSE, SFX & SPEED/TIMER pills + active foe count
+    var active_foes: usize = 0;
+    for (state.ai_enemies) |ai_c| {
+        for (state.game_state.building_manager.buildings[0..state.game_state.building_manager.count]) |b| {
+            if (!b.is_alive or b.faction != ai_c.faction) continue;
+            if (state.victory_checker.victory_condition == .DestroyAllEnemyCommandCenters and b.building_type != .CommandCenter) continue;
+            active_foes += 1;
+            break;
+        }
+    }
+    var ibuf: [24]u8 = undefined;
+    const ilbl = std.fmt.bufPrint(&ibuf, "[I] FOE:{d}", .{active_foes}) catch "[I] INTEL";
     sprite_renderer_draw_rect(renderer, ctx, vw - 406, 7, 88, 26, if (state.show_intel_overlay) 0.2 else 0.16, if (state.show_intel_overlay) 0.55 else 0.22, if (state.show_intel_overlay) 0.72 else 0.3, 0.95);
-    drawTextCentered(renderer, ctx, vw - 362, 14, "[I] INTEL", 1.35, 0.95, 0.96, 0.98, 1.0);
+    drawTextCentered(renderer, ctx, vw - 362, 14, ilbl, 1.3, 0.95, 0.96, 0.98, 1.0);
 
     const muted = macos_audio_is_muted();
     const paused_now = macos_window_is_paused();
@@ -4468,9 +4504,9 @@ fn renderUI(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainSt
     const spd = macos_window_get_game_speed();
     const mins: u32 = @as(u32, @intFromFloat(state.match_time)) / 60;
     const secs: u32 = @as(u32, @intFromFloat(state.match_time)) % 60;
+    sprite_renderer_draw_rect(renderer, ctx, vw - 108, 7, 102, 26, 0.16, 0.19, 0.26, 0.95);
     const right_str = std.fmt.bufPrint(&sbuf, "{d:.1}X {d:0>2}:{d:0>2}", .{ spd, mins, secs }) catch "";
-    const rw = font.measureWidth(right_str, 1.55);
-    drawText(renderer, ctx, vw - rw - 10, 14, right_str, 1.55, 0.82, 0.86, 0.92, 1.0);
+    drawTextCentered(renderer, ctx, vw - 57, 14, right_str, 1.35, 0.86, 0.92, 0.98, 1.0);
 
     // EVA Notification Ticker (top-center below top bar)
     if (state.eva_timer > 0 and state.eva_message.len > 0) {
@@ -5095,8 +5131,16 @@ pub fn main() !void {
     macos_audio_init();
     defer macos_audio_shutdown();
 
-    // Initialize game state
+    // Initialize game state & restore saved preferences!
     var state = MainState.init();
+    const saved_prefs = game.Preferences.load();
+    state.menu_faction = saved_prefs.faction;
+    state.menu_difficulty = saved_prefs.difficulty;
+    state.menu_map = saved_prefs.map;
+    state.menu_victory_mode = saved_prefs.victory_mode;
+    macos_window_set_fog_of_war(saved_prefs.fog_enabled);
+    macos_audio_set_master_volume(@as(f32, @floatFromInt(saved_prefs.volume_pct)) / 100.0);
+    macos_audio_set_muted(saved_prefs.muted);
     macos_audio_play_music("music/CCG_MTitleMetalRemix_BB.mp3", 0.25, true);
     print("Game state initialized (modular)\n", .{});
 
@@ -5144,20 +5188,24 @@ pub fn main() !void {
         }
         if (window.key_f_pressed) {
             macos_window_set_fog_of_war(!macos_window_show_fog_of_war());
+            state.savePreferences();
         }
         if (window.key_m_pressed) {
             macos_audio_set_muted(!macos_audio_is_muted());
+            state.savePreferences();
             state.notifyEva(if (macos_audio_is_muted()) "AUDIO MUTED" else "AUDIO ENABLED", false);
         }
         if (window.key_lbracket_pressed) {
             const v = @max(0.0, macos_audio_get_master_volume() - 0.15);
             macos_audio_set_master_volume(v);
+            state.savePreferences();
             state.notifyEva(if (v <= 0.01) "VOLUME: 0%" else if (v < 0.35) "VOLUME: LOW" else if (v < 0.7) "VOLUME: MEDIUM" else "VOLUME: HIGH", false);
         }
         if (window.key_rbracket_pressed) {
             const v = @min(1.0, macos_audio_get_master_volume() + 0.15);
             macos_audio_set_master_volume(v);
             if (macos_audio_is_muted()) macos_audio_set_muted(false);
+            state.savePreferences();
             state.notifyEva(if (v >= 0.98) "VOLUME: 100%" else if (v >= 0.7) "VOLUME: HIGH" else "VOLUME: MEDIUM", false);
         }
         if (window.key_plus_pressed) {
