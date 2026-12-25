@@ -185,7 +185,7 @@ test "cash, repair, and salvage crates apply bonuses on unit pickup" {
 }
 
 test "crate drops avoid water and terrain obstacles on all maps" {
-    const all_maps = [_]types.MapType{ .DesertFury, .TwinRivers, .UrbanFortress };
+    const all_maps = [_]types.MapType{ .DesertFury, .TwinRivers, .UrbanFortress, .AlpinePass };
     for (all_maps) |mp| {
         var cm = CrateManager.init();
         var um = units.UnitManager.init();

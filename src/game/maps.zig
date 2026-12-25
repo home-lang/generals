@@ -7,6 +7,7 @@ pub const ObstacleKind = enum {
     RockMesa,
     DeepWater,
     CityBlock,
+    AlpineRidge,
 };
 
 pub const MapObstacle = struct {
@@ -42,11 +43,20 @@ const URBAN_OBSTACLES = [_]MapObstacle{
     .{ .x = 1190, .y = 885, .width = 130, .height = 95, .kind = .CityBlock },
 };
 
+// 4 glacial mountain ridges framing the central frozen basin and flanking passes
+const ALPINE_OBSTACLES = [_]MapObstacle{
+    .{ .x = 620, .y = 340, .width = 175, .height = 86, .kind = .AlpineRidge },
+    .{ .x = 1060, .y = 330, .width = 175, .height = 86, .kind = .AlpineRidge },
+    .{ .x = 610, .y = 835, .width = 185, .height = 86, .kind = .AlpineRidge },
+    .{ .x = 1060, .y = 845, .width = 185, .height = 86, .kind = .AlpineRidge },
+};
+
 pub fn getMapObstacles(map: types.MapType) []const MapObstacle {
     return switch (map) {
         .DesertFury => &DESERT_OBSTACLES,
         .TwinRivers => &RIVER_OBSTACLES,
         .UrbanFortress => &URBAN_OBSTACLES,
+        .AlpinePass => &ALPINE_OBSTACLES,
     };
 }
 
@@ -70,4 +80,13 @@ test "twin rivers blocks river water while keeping all three bridges passable" {
     try std.testing.expect(!overlapsMapObstacle(.TwinRivers, 920, 270, 40, 40, 0));
     // South bridge at y=1050 must be clear!
     try std.testing.expect(!overlapsMapObstacle(.TwinRivers, 935, 1050, 40, 40, 0));
+}
+
+test "alpine pass blocks mountain ridges while keeping central basin and flanks clear" {
+    try std.testing.expect(overlapsMapObstacle(.AlpinePass, 650, 360, 40, 40, 0));
+    // Central frozen basin & supply pile (980, 690) must be clear
+    try std.testing.expect(!overlapsMapObstacle(.AlpinePass, 940, 650, 80, 80, 0));
+    // Oil derricks (740, 210) and (1140, 1180) must be clear
+    try std.testing.expect(!overlapsMapObstacle(.AlpinePass, 720, 190, 40, 40, 0));
+    try std.testing.expect(!overlapsMapObstacle(.AlpinePass, 1120, 1160, 40, 40, 0));
 }

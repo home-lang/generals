@@ -51,12 +51,14 @@ pub const MapType = enum {
     DesertFury,
     TwinRivers,
     UrbanFortress,
+    AlpinePass,
 
     pub fn label(self: MapType) []const u8 {
         return switch (self) {
             .DesertFury => "DESERT FURY",
             .TwinRivers => "TWIN RIVERS",
             .UrbanFortress => "URBAN FORTRESS",
+            .AlpinePass => "ALPINE PASS",
         };
     }
 };

@@ -340,3 +340,19 @@ test "A* pathfinder routes cleanly around live player and AI buildings" {
         py = waypoints[i][1];
     }
 }
+
+test "A* pathfinder routes cleanly around Alpine Pass mountain ridges" {
+    const grid = NavGrid.buildFromMap(.AlpinePass);
+    var waypoints: [MAX_WAYPOINTS][2]f32 = undefined;
+    // Direct path from (520, 380) to (900, 380) crosses the NW mountain ridge!
+    try std.testing.expect(!grid.hasLineOfSight(520, 380, 900, 380));
+    const count = grid.findPath(520, 380, 900, 380, &waypoints);
+    try std.testing.expect(count >= 2);
+    var px: f32 = 520;
+    var py: f32 = 380;
+    for (0..count) |i| {
+        try std.testing.expect(grid.hasLineOfSight(px, py, waypoints[i][0], waypoints[i][1]));
+        px = waypoints[i][0];
+        py = waypoints[i][1];
+    }
+}

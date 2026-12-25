@@ -68,6 +68,7 @@ pub const Preferences = struct {
                     0 => .DesertFury,
                     1 => .TwinRivers,
                     2 => .UrbanFortress,
+                    3 => .AlpinePass,
                     else => prefs.map,
                 };
             } else if (std.mem.eql(u8, key, "victory")) {

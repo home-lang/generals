@@ -1542,12 +1542,12 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                     playAudioCue(.UnitSelect, state.menu_faction);
                 }
             }
-            // 3 Map selector pills: DESERT FURY, TWIN RIVERS, URBAN FORTRESS
-            const maps = [_]game.MapType{ .DesertFury, .TwinRivers, .UrbanFortress };
-            const mp_w: f32 = 176;
+            // 4 Map selector pills: DESERT FURY, TWIN RIVERS, URBAN FORTRESS, ALPINE PASS
+            const maps = [_]game.MapType{ .DesertFury, .TwinRivers, .UrbanFortress, .AlpinePass };
+            const mp_w: f32 = 152;
             const mp_h: f32 = 34;
-            const mp_gap: f32 = 16;
-            const m_start_x = cx - (mp_w * 3 + mp_gap * 2) * 0.5;
+            const mp_gap: f32 = 10;
+            const m_start_x = cx - (mp_w * 4 + mp_gap * 3) * 0.5;
             const mp_y = cy + 92;
             for (maps, 0..) |mp, i| {
                 const bx = m_start_x + @as(f32, @floatFromInt(i)) * (mp_w + mp_gap);
@@ -3687,11 +3687,11 @@ fn renderMainMenu(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const 
 
     // Battlefield Map Selection
     drawTextCentered(renderer, ctx, cx, cy + 73, "BATTLEFIELD MAP", 1.6, 0.82, 0.85, 0.9, 1.0);
-    const maps = [_]game.MapType{ .DesertFury, .TwinRivers, .UrbanFortress };
-    const mp_w: f32 = 176;
+    const maps = [_]game.MapType{ .DesertFury, .TwinRivers, .UrbanFortress, .AlpinePass };
+    const mp_w: f32 = 152;
     const mp_h: f32 = 34;
-    const mp_gap: f32 = 16;
-    const m_start_x = cx - (mp_w * 3 + mp_gap * 2) * 0.5;
+    const mp_gap: f32 = 10;
+    const m_start_x = cx - (mp_w * 4 + mp_gap * 3) * 0.5;
     const mp_y = cy + 92;
     for (maps, 0..) |mp, i| {
         const bx = m_start_x + @as(f32, @floatFromInt(i)) * (mp_w + mp_gap);
@@ -3701,32 +3701,39 @@ fn renderMainMenu(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const 
         sprite_renderer_draw_rect(renderer, ctx, bx - 2, mp_y - 2, mp_w + 4, mp_h + 4, if (selected) 0.28 else 0.32, if (selected) 0.85 else 0.38, if (selected) 0.96 else 0.46, if (selected or hovered) 0.95 else 0.5);
         sprite_renderer_draw_rect(renderer, ctx, bx, mp_y, mp_w, mp_h, if (selected) 0.14 else 0.1, if (selected) 0.22 else 0.12, if (selected) 0.28 else 0.16, 1.0);
         // Mini tactical map thumbnail on the left side of each map pill!
-        const tx = bx + 5;
+        const tx = bx + 4;
         const ty = mp_y + 5;
-        const tw: f32 = 30;
+        const tw: f32 = 26;
         const th: f32 = 24;
         switch (mp) {
             .DesertFury => {
                 sprite_renderer_draw_rect(renderer, ctx, tx, ty, tw, th, 0.6, 0.52, 0.34, 1.0);
-                sprite_renderer_draw_rect(renderer, ctx, tx + 8, ty + 6, 5, 4, 0.45, 0.34, 0.22, 1.0);
-                sprite_renderer_draw_rect(renderer, ctx, tx + 18, ty + 14, 5, 4, 0.45, 0.34, 0.22, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 6, ty + 6, 5, 4, 0.45, 0.34, 0.22, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 15, ty + 14, 5, 4, 0.45, 0.34, 0.22, 1.0);
             },
             .TwinRivers => {
                 sprite_renderer_draw_rect(renderer, ctx, tx, ty, tw, th, 0.28, 0.45, 0.24, 1.0);
-                sprite_renderer_draw_rect(renderer, ctx, tx + 13, ty, 4, th, 0.14, 0.48, 0.78, 1.0);
-                sprite_renderer_draw_rect(renderer, ctx, tx + 12, ty + 4, 6, 2, 0.76, 0.72, 0.52, 1.0);
-                sprite_renderer_draw_rect(renderer, ctx, tx + 12, ty + 11, 6, 2, 0.76, 0.72, 0.52, 1.0);
-                sprite_renderer_draw_rect(renderer, ctx, tx + 12, ty + 18, 6, 2, 0.76, 0.72, 0.52, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 11, ty, 4, th, 0.14, 0.48, 0.78, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 10, ty + 4, 6, 2, 0.76, 0.72, 0.52, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 10, ty + 11, 6, 2, 0.76, 0.72, 0.52, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 10, ty + 18, 6, 2, 0.76, 0.72, 0.52, 1.0);
             },
             .UrbanFortress => {
                 sprite_renderer_draw_rect(renderer, ctx, tx, ty, tw, th, 0.35, 0.36, 0.4, 1.0);
                 sprite_renderer_draw_rect(renderer, ctx, tx, ty + 10, tw, 4, 0.2, 0.21, 0.23, 1.0);
-                sprite_renderer_draw_rect(renderer, ctx, tx + 13, ty, 4, th, 0.2, 0.21, 0.23, 1.0);
-                sprite_renderer_draw_rect(renderer, ctx, tx + 5, ty + 3, 5, 4, 0.48, 0.5, 0.55, 1.0);
-                sprite_renderer_draw_rect(renderer, ctx, tx + 20, ty + 17, 5, 4, 0.48, 0.5, 0.55, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 11, ty, 4, th, 0.2, 0.21, 0.23, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 4, ty + 3, 5, 4, 0.48, 0.5, 0.55, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 17, ty + 17, 5, 4, 0.48, 0.5, 0.55, 1.0);
+            },
+            .AlpinePass => {
+                sprite_renderer_draw_rect(renderer, ctx, tx, ty, tw, th, 0.76, 0.82, 0.88, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 4, ty + 4, 7, 4, 0.36, 0.44, 0.54, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 15, ty + 4, 7, 4, 0.36, 0.44, 0.54, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 4, ty + 16, 7, 4, 0.36, 0.44, 0.54, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, tx + 15, ty + 16, 7, 4, 0.36, 0.44, 0.54, 1.0);
             },
         }
-        drawTextCentered(renderer, ctx, bx + 40 + (mp_w - 44) * 0.5, mp_y + 12, mp.label(), 1.25, if (selected) 0.4 else 0.78, if (selected) 0.95 else 0.82, if (selected) 1.0 else 0.88, 1.0);
+        drawTextCentered(renderer, ctx, bx + 33 + (mp_w - 36) * 0.5, mp_y + 12, mp.label(), 1.1, if (selected) 0.4 else 0.78, if (selected) 0.95 else 0.82, if (selected) 1.0 else 0.88, 1.0);
     }
 
     // Match Mode (1v1 Duel / 1v1v1 FFA / 1v2 Allied Team) & Victory Condition Toggle
@@ -4125,6 +4132,11 @@ fn renderTerrain(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
                     g = if (is_accent) 0.35 + shade * 0.05 else 0.41 + shade * 0.06;
                     b = if (is_accent) 0.37 + shade * 0.05 else 0.42 + shade * 0.06;
                 },
+                .AlpinePass => {
+                    r = if (is_accent) 0.64 + shade * 0.06 else 0.76 + shade * 0.08;
+                    g = if (is_accent) 0.71 + shade * 0.06 else 0.81 + shade * 0.07;
+                    b = if (is_accent) 0.79 + shade * 0.06 else 0.87 + shade * 0.07;
+                },
             }
             sprite_renderer_draw_rect(renderer, ctx, sx, sy, tw, th, r, g, b, 1.0);
         }
@@ -4175,6 +4187,23 @@ fn renderTerrain(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
                 sprite_renderer_draw_rect(renderer, ctx, blk.x - cam_x, blk.y - cam_y, blk.width, blk.height, 0.34, 0.36, 0.4, 1.0);
                 sprite_renderer_draw_rect(renderer, ctx, blk.x + 8 - cam_x, blk.y + 8 - cam_y, blk.width - 16, blk.height - 16, 0.26, 0.28, 0.32, 1.0);
                 sprite_renderer_draw_rect(renderer, ctx, blk.x + 18 - cam_x, blk.y + 18 - cam_y, 24, 24, 0.42, 0.44, 0.48, 1.0);
+            }
+        },
+        .AlpinePass => {
+            // Packed icy convoy routes through central frozen basin & mountain passes
+            sprite_renderer_draw_line(renderer, ctx, 240 - cam_x, 240 - cam_y, 950 - cam_x, 660 - cam_y, 32.0, 0.56, 0.63, 0.71, 0.85);
+            sprite_renderer_draw_line(renderer, ctx, 950 - cam_x, 660 - cam_y, 1580 - cam_x, 1020 - cam_y, 32.0, 0.56, 0.63, 0.71, 0.85);
+            sprite_renderer_draw_line(renderer, ctx, 950 - cam_x, 660 - cam_y, 1560 - cam_x, 220 - cam_y, 28.0, 0.58, 0.65, 0.72, 0.80);
+            // Frozen glacial basin centerpiece
+            sprite_renderer_draw_filled_circle(renderer, ctx, 940 - cam_x, 635 - cam_y, 115.0, 0.54, 0.74, 0.86, 0.35);
+            sprite_renderer_draw_selection_circle(renderer, ctx, 940 - cam_x, 635 - cam_y, 115.0, 0.88, 0.94, 0.98, 0.5);
+            // Sculpted snow-capped granite ridges
+            for (game.maps.getMapObstacles(.AlpinePass)) |ridge| {
+                sprite_renderer_draw_rect(renderer, ctx, ridge.x + 8 - cam_x, ridge.y + 8 - cam_y, ridge.width, ridge.height, 0.08, 0.14, 0.22, 0.32);
+                sprite_renderer_draw_rect(renderer, ctx, ridge.x - cam_x, ridge.y - cam_y, ridge.width, ridge.height, 0.34, 0.41, 0.50, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, ridge.x + 12 - cam_x, ridge.y + 10 - cam_y, ridge.width - 24, ridge.height - 20, 0.48, 0.55, 0.64, 1.0);
+                // Snow-capped summit crests
+                sprite_renderer_draw_rect(renderer, ctx, ridge.x + 24 - cam_x, ridge.y + 18 - cam_y, ridge.width - 48, ridge.height * 0.34, 0.90, 0.95, 0.99, 0.95);
             }
         },
     }
@@ -5433,6 +5462,7 @@ fn renderMinimap(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
         .DesertFury => .{ .r = 0.44, .g = 0.39, .b = 0.27 },
         .TwinRivers => .{ .r = 0.25, .g = 0.38, .b = 0.22 },
         .UrbanFortress => .{ .r = 0.31, .g = 0.32, .b = 0.35 },
+        .AlpinePass => .{ .r = 0.72, .g = 0.78, .b = 0.85 },
     };
     sprite_renderer_draw_rect(renderer, ctx, mx + 5, my + 5, mw - 10, mh - 10, bg_col.r, bg_col.g, bg_col.b, 1.0);
 
@@ -5455,6 +5485,7 @@ fn renderMinimap(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
             .DeepWater => .{ .r = 0.14, .g = 0.46, .b = 0.76 },
             .RockMesa => .{ .r = 0.56, .g = 0.44, .b = 0.29 },
             .CityBlock => .{ .r = 0.44, .g = 0.46, .b = 0.5 },
+            .AlpineRidge => .{ .r = 0.32, .g = 0.40, .b = 0.52 },
         };
         sprite_renderer_draw_rect(renderer, ctx, ox, oy, ow, oh, ocol.r, ocol.g, ocol.b, 0.95);
     }
