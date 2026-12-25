@@ -791,6 +791,73 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
         return;
     }
 
+    // Tab: cycle to an idle worker or production building
+    if (window.key_tab_pressed) {
+        var found = false;
+        for (state.game_state.unit_manager.getUnits(), 0..) |*u, idx| {
+            if (!u.is_alive or u.faction != state.game_state.player_faction or u.unit_type != .Worker) continue;
+            if (state.worker_manager.getWorkerData(idx)) |wd| {
+                if (wd.state == .Idle) {
+                    state.clearMultiSelection();
+                    state.game_state.clearSelection();
+                    state.addToSelection(idx);
+                    state.game_state.centerCameraOn(u.x, u.y, state.viewport_w, state.viewport_h);
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (!found) {
+            // Cycle player buildings
+            const start = if (state.game_state.selected_building_index) |sel_b| sel_b + 1 else 0;
+            const total = state.game_state.building_manager.count;
+            var offset: usize = 0;
+            while (offset < total) : (offset += 1) {
+                const idx = (start + offset) % total;
+                const b = &state.game_state.building_manager.buildings[idx];
+                if (b.is_alive and b.faction == state.game_state.player_faction) {
+                    state.clearMultiSelection();
+                    state.game_state.clearSelection();
+                    state.game_state.selectBuilding(idx);
+                    state.game_state.centerCameraOn(b.centerX(), b.centerY(), state.viewport_w, state.viewport_h);
+                    break;
+                }
+            }
+        }
+    }
+
+    // Selected building hotkeys: Q/E/Z/C quick-build, R repair, Delete sell
+    if (state.game_state.selected_building_index) |bld_idx| {
+        if (state.game_state.building_manager.getBuilding(bld_idx)) |bld| {
+            if (bld.is_alive and bld.faction == state.game_state.player_faction) {
+                if (window.key_q_pressed) triggerBuildSlot(state, bld, bld_idx, 0);
+                if (window.key_e_pressed) triggerBuildSlot(state, bld, bld_idx, 1);
+                if (window.key_z_pressed) triggerBuildSlot(state, bld, bld_idx, 2);
+                if (window.key_c_pressed) triggerBuildSlot(state, bld, bld_idx, 3);
+
+                if (window.key_r_pressed and bld.health < bld.max_health) {
+                    bld.is_repairing = !bld.is_repairing;
+                }
+                if (window.key_delete_pressed) {
+                    const refund = bld.sellValue();
+                    const queue_refund = state.game_state.production_queue.cancelForBuilding(bld_idx);
+                    state.game_state.player_money += refund + queue_refund;
+                    bld.is_alive = false;
+                    bld.health = 0;
+                    state.addExplosion(bld.centerX(), bld.centerY(), 28.0);
+                    state.game_state.selected_building_index = null;
+                }
+            }
+        }
+    }
+
+    // Right-click on production progress bar cancels last queued unit for full refund
+    if (right_clicked and mouse_y >= hud_top and mouse_x >= 450 and mouse_x <= 580) {
+        if (state.game_state.production_queue.cancelLast()) |refund| {
+            state.game_state.player_money += refund;
+        }
+    }
+
     // Drag selection - start
     if (left_clicked and !state.is_selecting) {
         // Skip if clicking on UI area
@@ -914,8 +981,47 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
                 if (target_enemy_bld) |b_idx| {
                     state.focusFireBuilding(b_idx);
                 } else {
-                    // Normal move or Shift+Right-Click attack-move
-                    state.commandSelectedUnits(world_x, world_y, shift);
+                    // Check if right-clicking a supply pile with workers selected
+                    var clicked_pile: ?usize = null;
+                    for (state.supply_manager.piles[0..state.supply_manager.count], 0..) |pile, p_idx| {
+                        if (pile.is_depleted) continue;
+                        const pdx = world_x - pile.x;
+                        const pdy = world_y - pile.y;
+                        if (pdx * pdx + pdy * pdy <= 38.0 * 38.0) {
+                            clicked_pile = p_idx;
+                            break;
+                        }
+                    }
+
+                    if (clicked_pile) |p_idx| {
+                        var assigned_worker = false;
+                        for (state.selected_units[0..state.selected_unit_count]) |u_idx| {
+                            if (state.game_state.unit_manager.getUnit(u_idx)) |u| {
+                                if (u.is_alive and u.unit_type == .Worker) {
+                                    if (state.worker_manager.getWorkerData(u_idx)) |wd| {
+                                        wd.target_pile = p_idx;
+                                        wd.state = .MovingToSupply;
+                                        assigned_worker = true;
+                                    }
+                                }
+                            }
+                        }
+                        if (assigned_worker) {
+                            const pile = state.supply_manager.piles[p_idx];
+                            state.addOrderMarker(pile.x, pile.y, false);
+                        } else {
+                            state.commandSelectedUnits(world_x, world_y, shift);
+                        }
+                    } else {
+                        // Manual move cancels worker auto-harvest loop until they finish moving
+                        for (state.selected_units[0..state.selected_unit_count]) |u_idx| {
+                            if (state.worker_manager.getWorkerData(u_idx)) |wd| {
+                                wd.state = .Idle;
+                            }
+                        }
+                        // Normal move or Shift+Right-Click attack-move
+                        state.commandSelectedUnits(world_x, world_y, shift);
+                    }
                 }
             }
         } else if (state.game_state.selected_building_index) |bld_idx| {
@@ -930,39 +1036,49 @@ fn handleInput(state: *MainState, window: *MacOSWindow, dt: f32) void {
     }
 }
 
+fn getWarFactoryRoster(faction: game.Faction) [4]game.UnitType {
+    return switch (faction) {
+        .USA => .{ .Humvee, .Crusader, .Paladin, .Comanche },
+        .China => .{ .Battlemaster, .QuadCannon, .Overlord, .Worker },
+        .GLA => .{ .Technical, .Scorpion, .QuadCannon, .Worker },
+    };
+}
+
+fn triggerBuildSlot(state: *MainState, building: *game.Building, bld_idx: usize, btn_i: usize) void {
+    if (building.building_type == .Barracks) {
+        if (btn_i == 0) {
+            _ = state.game_state.queueProduction(.Infantry, bld_idx);
+        } else if (btn_i == 1) {
+            _ = state.game_state.queueProduction(.Worker, bld_idx);
+        }
+    } else if (building.building_type == .WarFactory) {
+        const roster = getWarFactoryRoster(state.game_state.player_faction);
+        if (btn_i < roster.len) {
+            _ = state.game_state.queueProduction(roster[btn_i], bld_idx);
+        }
+    } else if (building.building_type == .CommandCenter) {
+        const building_types = [_]game.BuildingType{ .PowerPlant, .Barracks, .WarFactory, .SupplyCenter, .DefenseTurret };
+        if (btn_i < building_types.len) {
+            const btype = building_types[btn_i];
+            const cost = game.types.getBuildingStats(btype).cost;
+            if (state.game_state.player_money >= cost) {
+                state.game_state.player_money -= cost;
+                state.construction_manager.startPlacement(btype, state.game_state.player_faction);
+            }
+        } else if (btn_i == 5) {
+            _ = state.game_state.queueProduction(.Worker, bld_idx);
+        }
+    }
+}
+
 fn handleBuildButtonClick(state: *MainState, building: *game.Building, bld_idx: usize, mouse_x: f32) void {
-    const btn_width: f32 = 60;
+    const btn_width: f32 = 64;
     const btn_spacing: f32 = 70;
 
     for (0..6) |btn_i| {
-        const btn_x: f32 = 20 + @as(f32, @floatFromInt(btn_i)) * btn_spacing;
+        const btn_x: f32 = 16 + @as(f32, @floatFromInt(btn_i)) * btn_spacing;
         if (mouse_x >= btn_x and mouse_x < btn_x + btn_width) {
-            if (building.building_type == .Barracks) {
-                if (btn_i == 0) {
-                    _ = state.game_state.queueProduction(.Infantry, bld_idx);
-                } else if (btn_i == 1) {
-                    _ = state.game_state.queueProduction(.Worker, bld_idx);
-                }
-            } else if (building.building_type == .WarFactory) {
-                if (btn_i == 0) {
-                    _ = state.game_state.queueProduction(.Crusader, bld_idx);
-                } else if (btn_i == 1) {
-                    _ = state.game_state.queueProduction(.Paladin, bld_idx);
-                }
-            } else if (building.building_type == .CommandCenter) {
-                // Building construction buttons
-                const building_costs = [_]i32{ 500, 600, 1000, 800 };
-                const building_types = [_]game.BuildingType{ .PowerPlant, .Barracks, .WarFactory, .SupplyCenter };
-
-                if (btn_i < 4) {
-                    const cost = building_costs[btn_i];
-                    if (state.game_state.player_money >= cost) {
-                        state.game_state.player_money -= cost;
-                        state.construction_manager.startPlacement(building_types[btn_i], state.game_state.player_faction);
-                        std.debug.print("[BUILD] Started placement for {any}\n", .{building_types[btn_i]});
-                    }
-                }
-            }
+            triggerBuildSlot(state, building, bld_idx, btn_i);
             break;
         }
     }
@@ -1106,51 +1222,67 @@ fn updateFogOfWar(state: *MainState) void {
     }
 }
 
-fn updateWorkers(state: *MainState, dt: f32) void {
-    const harvest_distance: f32 = 40.0;
-    const dropoff_distance: f32 = 60.0;
+fn findDropoffBuilding(state: *const MainState, faction: game.Faction, x: f32, y: f32) ?usize {
+    var best_supply: ?usize = null;
+    var best_supply_dist: f32 = 1e9;
+    var best_cc: ?usize = null;
+    var best_cc_dist: f32 = 1e9;
 
-    // Iterate over all units to find workers
+    for (state.game_state.building_manager.buildings[0..state.game_state.building_manager.count], 0..) |b, idx| {
+        if (!b.is_alive or b.faction != faction) continue;
+        const dx = b.centerX() - x;
+        const dy = b.centerY() - y;
+        const d = dx * dx + dy * dy;
+        if (b.building_type == .SupplyCenter and d < best_supply_dist) {
+            best_supply_dist = d;
+            best_supply = idx;
+        } else if (b.building_type == .CommandCenter and d < best_cc_dist) {
+            best_cc_dist = d;
+            best_cc = idx;
+        }
+    }
+    return best_supply orelse best_cc;
+}
+
+fn updateWorkers(state: *MainState, dt: f32) void {
+    const harvest_distance: f32 = 46.0;
+    const dropoff_distance: f32 = 72.0;
+
     for (state.game_state.unit_manager.units[0..state.game_state.unit_manager.count], 0..) |*unit, unit_idx| {
         if (!unit.is_alive) continue;
         if (unit.unit_type != .Worker) continue;
 
-        // Get worker data for this unit
         if (state.worker_manager.getWorkerData(unit_idx)) |worker| {
             switch (worker.state) {
                 .Idle => {
-                    // Find nearest supply pile and start harvesting
+                    // Only auto-start harvesting when worker isn't actively executing a manual move
+                    if (!unit.isIdle()) continue;
                     if (state.supply_manager.findNearest(unit.x, unit.y)) |pile_idx| {
-                        worker.target_pile = pile_idx;
-                        worker.state = .MovingToSupply;
-
-                        // Find nearest supply center for this faction
-                        for (state.game_state.building_manager.buildings[0..state.game_state.building_manager.count], 0..) |building, bld_idx| {
-                            if (building.building_type == .SupplyCenter and building.faction == unit.faction) {
-                                worker.target_building = bld_idx;
-                                break;
-                            }
+                        if (findDropoffBuilding(state, unit.faction, unit.x, unit.y)) |bld_idx| {
+                            worker.target_pile = pile_idx;
+                            worker.target_building = bld_idx;
+                            worker.state = .MovingToSupply;
                         }
                     }
                 },
                 .MovingToSupply => {
                     if (worker.target_pile) |pile_idx| {
                         if (state.supply_manager.getPile(pile_idx)) |pile| {
-                            // Move toward the supply pile
+                            if (pile.is_depleted) {
+                                worker.reset();
+                                continue;
+                            }
                             const dx = pile.x - unit.x;
                             const dy = pile.y - unit.y;
                             const dist = @sqrt(dx * dx + dy * dy);
 
                             if (dist < harvest_distance) {
-                                // Arrived at supply, start harvesting
                                 worker.state = .Harvesting;
                                 worker.harvest_timer = worker.harvest_time;
                             } else {
-                                // Keep moving
                                 unit.moveTo(pile.x, pile.y);
                             }
                         } else {
-                            // Pile doesn't exist, go idle
                             worker.reset();
                         }
                     } else {
@@ -1160,16 +1292,16 @@ fn updateWorkers(state: *MainState, dt: f32) void {
                 .Harvesting => {
                     worker.harvest_timer -= dt;
                     if (worker.harvest_timer <= 0) {
-                        // Harvest complete, collect resources
                         if (worker.target_pile) |pile_idx| {
                             if (state.supply_manager.getPile(pile_idx)) |pile| {
                                 const harvested = pile.harvest(worker.max_carry);
                                 worker.carried_resources = harvested;
-
+                                if (worker.target_building == null) {
+                                    worker.target_building = findDropoffBuilding(state, unit.faction, unit.x, unit.y);
+                                }
                                 if (harvested > 0 and worker.target_building != null) {
                                     worker.state = .ReturningToBase;
                                 } else {
-                                    // Pile depleted or no base, find another pile
                                     worker.reset();
                                 }
                             } else {
@@ -1181,36 +1313,42 @@ fn updateWorkers(state: *MainState, dt: f32) void {
                     }
                 },
                 .ReturningToBase => {
+                    // Ensure dropoff building is still alive
+                    if (worker.target_building) |bld_idx| {
+                        if (state.game_state.building_manager.getBuilding(bld_idx)) |b| {
+                            if (!b.is_alive) {
+                                worker.target_building = findDropoffBuilding(state, unit.faction, unit.x, unit.y);
+                            }
+                        }
+                    }
+
                     if (worker.target_building) |bld_idx| {
                         if (state.game_state.building_manager.getBuilding(bld_idx)) |building| {
-                            // Move toward the supply center
-                            const center_x = building.x + building.width / 2;
-                            const center_y = building.y + building.height / 2;
+                            const center_x = building.centerX();
+                            const center_y = building.centerY();
                             const dx = center_x - unit.x;
                             const dy = center_y - unit.y;
                             const dist = @sqrt(dx * dx + dy * dy);
 
                             if (dist < dropoff_distance) {
-                                // Arrived at base, deposit resources
                                 if (unit.faction == state.game_state.player_faction) {
                                     state.game_state.player_money += worker.carried_resources;
-                                    std.debug.print("[WORKER] Deposited ${d} resources\n", .{worker.carried_resources});
+                                } else if (unit.faction == .China) {
+                                    state.ai_china_money += worker.carried_resources;
+                                } else if (unit.faction == .GLA) {
+                                    state.ai_gla_money += worker.carried_resources;
                                 }
                                 worker.carried_resources = 0;
 
-                                // Go back for more
                                 if (worker.target_pile) |pile_idx| {
                                     if (state.supply_manager.getPile(pile_idx)) |pile| {
                                         if (!pile.is_depleted) {
                                             worker.state = .MovingToSupply;
+                                        } else if (state.supply_manager.findNearest(unit.x, unit.y)) |new_pile| {
+                                            worker.target_pile = new_pile;
+                                            worker.state = .MovingToSupply;
                                         } else {
-                                            // Find new pile
-                                            if (state.supply_manager.findNearest(unit.x, unit.y)) |new_pile| {
-                                                worker.target_pile = new_pile;
-                                                worker.state = .MovingToSupply;
-                                            } else {
-                                                worker.reset();
-                                            }
+                                            worker.reset();
                                         }
                                     } else {
                                         worker.reset();
@@ -1219,7 +1357,6 @@ fn updateWorkers(state: *MainState, dt: f32) void {
                                     worker.reset();
                                 }
                             } else {
-                                // Keep moving
                                 unit.moveTo(center_x, center_y);
                             }
                         } else {
@@ -1229,34 +1366,67 @@ fn updateWorkers(state: *MainState, dt: f32) void {
                         worker.reset();
                     }
                 },
-                .Building => {
-                    // Construction mode - handled separately
-                },
+                .Building => {},
             }
         }
     }
 }
 
 fn updateConstruction(state: *MainState, dt: f32) void {
+    // Nearby friendly workers boost construction speed up to 2.2x!
+    var speed_mults: [game.MAX_CONSTRUCTION_SITES]f32 = @splat(1.0);
+    for (state.construction_manager.sites[0..state.construction_manager.count], 0..) |site, s_idx| {
+        if (!site.is_active) continue;
+        var boost: f32 = 1.0;
+        for (state.game_state.unit_manager.getUnits()) |u| {
+            if (!u.is_alive or u.unit_type != .Worker or u.faction != site.faction) continue;
+            const d = u.distanceToPoint(site.centerX(), site.centerY());
+            if (d < 130.0) {
+                boost = @min(2.2, boost + 0.6);
+            }
+        }
+        speed_mults[s_idx] = boost;
+    }
+
     // Update construction sites
-    if (state.construction_manager.update(dt)) |completed_idx| {
-        // Get the completed site info before removing it
+    if (state.construction_manager.updateWithBoost(dt, speed_mults[0..state.construction_manager.count])) |completed_idx| {
         if (state.construction_manager.getSite(completed_idx)) |site| {
-            // Create the actual building
             _ = state.game_state.building_manager.addBuilding(
                 game.Building.create(site.x, site.y, site.building_type, site.faction),
             );
-            std.debug.print("[CONSTRUCTION] Building complete: {any}\n", .{site.building_type});
         }
-        // Remove the construction site
         state.construction_manager.removeSite(completed_idx);
     }
 
-    // Update placement position in world coordinates if in placement mode
+    // Active building repairs
+    for (state.game_state.building_manager.getBuildings()) |*b| {
+        if (!b.is_alive or !b.is_repairing) continue;
+        if (b.health >= b.max_health) {
+            b.health = b.max_health;
+            b.is_repairing = false;
+            continue;
+        }
+        if (b.faction == state.game_state.player_faction) {
+            const repair_hp = 45.0 * dt;
+            const repair_cost: i32 = @max(1, @as(i32, @intFromFloat(repair_hp * 0.35)));
+            if (state.game_state.player_money >= repair_cost) {
+                state.game_state.player_money -= repair_cost;
+                b.health = @min(b.max_health, b.health + repair_hp);
+            } else {
+                b.is_repairing = false;
+            }
+        }
+    }
+
+    // Update placement position in world coordinates with full validation
     if (state.construction_manager.isPlacing()) {
+        const fow_ptr: ?*const game.FogOfWar = if (state.fog_enabled) &state.fog_of_war else null;
         state.construction_manager.updatePlacementPosition(
             state.screenToWorldX(state.current_mouse_x),
             state.screenToWorldY(state.current_mouse_y),
+            &state.game_state.building_manager,
+            &state.supply_manager,
+            fow_ptr,
         );
     }
 }
@@ -1784,7 +1954,7 @@ fn renderBuildings(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const
 }
 
 fn renderUnits(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
-    for (state.game_state.unit_manager.units[0..state.game_state.unit_manager.count]) |unit| {
+    for (state.game_state.unit_manager.units[0..state.game_state.unit_manager.count], 0..) |unit, unit_idx| {
         if (!unit.is_alive) continue;
 
         if (state.fog_enabled and unit.faction != state.game_state.player_faction) {
@@ -1827,6 +1997,13 @@ fn renderUnits(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const Mai
             const bx = sx + cos_a * (half_size * 0.85);
             const by = sy + sin_a * (half_size * 0.85);
             sprite_renderer_draw_line(renderer, ctx, bx - sin_a * 9, by + cos_a * 9, bx + sin_a * 9, by - cos_a * 9, 4.5, 0.78, 0.78, 0.82, 1.0);
+            // Golden supply cargo indicator when carrying supplies
+            if (state.worker_manager.unit_to_worker[unit_idx]) |w_idx| {
+                if (state.worker_manager.worker_data[w_idx].carried_resources > 0) {
+                    sprite_renderer_draw_rect(renderer, ctx, sx - 6, sy - 6, 12, 12, 1.0, 0.88, 0.2, 1.0);
+                    sprite_renderer_draw_rect(renderer, ctx, sx - 4, sy - 4, 8, 8, 0.85, 0.65, 0.1, 1.0);
+                }
+            }
         } else if (unit.unit_type == .Comanche) {
             // Attack helicopter fuselage + spinning rotor blades
             sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, half_size * 0.55, colors.r * 0.8, colors.g * 0.8, colors.b * 0.8, 1.0);
@@ -2238,40 +2415,74 @@ fn renderBuildButtons(renderer: *SpriteRenderer, ctx: *RenderContext, state: *co
             }
 
             if (building.building_type == .Barracks) {
-                sprite_renderer_draw_rect(renderer, ctx, 20, vh - 90, 60, 60, 0.3, 0.4, 0.3, 1.0);
-                sprite_renderer_draw_rect(renderer, ctx, 22, vh - 88, 56, 56, 0.15, 0.25, 0.15, 1.0);
-                sprite_renderer_draw_rect(renderer, ctx, 45, vh - 80, 10, 10, 0.8, 0.7, 0.5, 1.0);
-                sprite_renderer_draw_rect(renderer, ctx, 42, vh - 68, 16, 20, 0.2, 0.4, 0.8, 1.0);
-                drawNumber(renderer, ctx, 25, vh - 42, 200, 0.9, 0.8, 0.0);
+                const bar_units = [_]game.UnitType{ .Infantry, .Worker };
+                for (bar_units, 0..) |ut, btn_i| {
+                    const btn_x: f32 = 16 + @as(f32, @floatFromInt(btn_i)) * 70;
+                    const cost = game.types.getUnitStats(ut, state.game_state.player_faction).cost;
+                    const can_afford = state.game_state.player_money >= cost;
+                    const border_g: f32 = if (can_afford) 0.45 else 0.2;
+                    sprite_renderer_draw_rect(renderer, ctx, btn_x, vh - 90, 64, 64, 0.25, border_g, 0.28, 1.0);
+                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 2, vh - 88, 60, 60, 0.13, 0.18, 0.15, 1.0);
+                    if (ut == .Infantry) {
+                        sprite_renderer_draw_filled_circle(renderer, ctx, btn_x + 32, vh - 72, 7, 0.9, 0.75, 0.6, 1.0);
+                        sprite_renderer_draw_rect(renderer, ctx, btn_x + 24, vh - 64, 16, 18, 0.25, 0.45, 0.85, 1.0);
+                    } else {
+                        sprite_renderer_draw_rect(renderer, ctx, btn_x + 18, vh - 74, 24, 20, 0.95, 0.78, 0.15, 1.0);
+                        sprite_renderer_draw_rect(renderer, ctx, btn_x + 42, vh - 76, 6, 24, 0.78, 0.78, 0.82, 1.0);
+                    }
+                    drawNumber(renderer, ctx, btn_x + 8, vh - 44, cost, if (can_afford) 0.95 else 0.7, if (can_afford) 0.82 else 0.25, 0.1);
+                }
             } else if (building.building_type == .WarFactory) {
-                for (0..2) |btn_i| {
-                    const btn_x: f32 = 20 + @as(f32, @floatFromInt(btn_i)) * 70;
-                    sprite_renderer_draw_rect(renderer, ctx, btn_x, vh - 90, 60, 60, 0.3, 0.35, 0.4, 1.0);
-                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 2, vh - 88, 56, 56, 0.15, 0.2, 0.25, 1.0);
-                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 10, vh - 70, 40, 20, 0.2, 0.4, 0.8, 1.0);
-                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 20, vh - 80, 20, 15, 0.15, 0.35, 0.7, 1.0);
-                    const cost: i32 = if (btn_i == 0) 800 else 1100;
-                    drawNumber(renderer, ctx, btn_x + 5, vh - 42, cost, 0.9, 0.8, 0.0);
+                const roster = getWarFactoryRoster(state.game_state.player_faction);
+                for (roster, 0..) |ut, btn_i| {
+                    const btn_x: f32 = 16 + @as(f32, @floatFromInt(btn_i)) * 70;
+                    const cost = game.types.getUnitStats(ut, state.game_state.player_faction).cost;
+                    const can_afford = state.game_state.player_money >= cost;
+                    sprite_renderer_draw_rect(renderer, ctx, btn_x, vh - 90, 64, 64, 0.25, if (can_afford) 0.35 else 0.18, if (can_afford) 0.48 else 0.2, 1.0);
+                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 2, vh - 88, 60, 60, 0.13, 0.16, 0.22, 1.0);
+                    if (ut == .Comanche) {
+                        sprite_renderer_draw_filled_circle(renderer, ctx, btn_x + 32, vh - 66, 10, 0.3, 0.5, 0.85, 1.0);
+                        sprite_renderer_draw_line(renderer, ctx, btn_x + 12, vh - 66, btn_x + 52, vh - 66, 3, 0.85, 0.88, 0.9, 1.0);
+                    } else if (ut == .Worker) {
+                        sprite_renderer_draw_rect(renderer, ctx, btn_x + 18, vh - 74, 24, 20, 0.95, 0.78, 0.15, 1.0);
+                    } else {
+                        const fcol = getFactionColors(state.game_state.player_faction);
+                        sprite_renderer_draw_rect(renderer, ctx, btn_x + 12, vh - 72, 40, 20, fcol.r, fcol.g, fcol.b, 1.0);
+                        sprite_renderer_draw_rect(renderer, ctx, btn_x + 22, vh - 80, 20, 14, fcol.r * 0.75, fcol.g * 0.75, fcol.b * 0.75, 1.0);
+                    }
+                    drawNumber(renderer, ctx, btn_x + 6, vh - 44, cost, if (can_afford) 0.95 else 0.7, if (can_afford) 0.82 else 0.25, 0.1);
                 }
             } else if (building.building_type == .CommandCenter) {
-                const costs = [_]i32{ 500, 600, 1000, 800 };
+                const btypes = [_]game.BuildingType{ .PowerPlant, .Barracks, .WarFactory, .SupplyCenter, .DefenseTurret };
                 const colors = [_][3]f32{
-                    .{ 0.8, 0.8, 0.3 },
-                    .{ 0.3, 0.5, 0.3 },
-                    .{ 0.4, 0.4, 0.5 },
-                    .{ 0.7, 0.5, 0.3 },
+                    .{ 0.85, 0.85, 0.25 }, // PowerPlant
+                    .{ 0.3, 0.6, 0.3 }, // Barracks
+                    .{ 0.4, 0.45, 0.6 }, // WarFactory
+                    .{ 0.8, 0.55, 0.25 }, // SupplyCenter
+                    .{ 0.75, 0.3, 0.3 }, // DefenseTurret
                 };
 
-                for (0..4) |btn_i| {
-                    const btn_x: f32 = 20 + @as(f32, @floatFromInt(btn_i)) * 70;
+                for (btypes, 0..) |bt, btn_i| {
+                    const btn_x: f32 = 16 + @as(f32, @floatFromInt(btn_i)) * 70;
                     const col = colors[btn_i];
+                    const cost = game.types.getBuildingStats(bt).cost;
+                    const can_afford = state.game_state.player_money >= cost;
 
-                    sprite_renderer_draw_rect(renderer, ctx, btn_x, vh - 90, 60, 60, 0.3, 0.3, 0.35, 1.0);
-                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 2, vh - 88, 56, 56, 0.18, 0.18, 0.22, 1.0);
-                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 10, vh - 70, 40, 25, col[0], col[1], col[2], 1.0);
-                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 15, vh - 80, 30, 12, col[0] * 0.8, col[1] * 0.8, col[2] * 0.8, 1.0);
-                    drawNumber(renderer, ctx, btn_x + 5, vh - 42, costs[btn_i], 0.9, 0.8, 0.0);
+                    sprite_renderer_draw_rect(renderer, ctx, btn_x, vh - 90, 64, 64, if (can_afford) 0.35 else 0.22, 0.3, 0.35, 1.0);
+                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 2, vh - 88, 60, 60, 0.15, 0.16, 0.2, 1.0);
+                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 12, vh - 72, 40, 24, col[0], col[1], col[2], 1.0);
+                    sprite_renderer_draw_rect(renderer, ctx, btn_x + 18, vh - 81, 28, 11, col[0] * 0.8, col[1] * 0.8, col[2] * 0.8, 1.0);
+                    drawNumber(renderer, ctx, btn_x + 6, vh - 44, cost, if (can_afford) 0.95 else 0.7, if (can_afford) 0.82 else 0.25, 0.1);
                 }
+                // Slot 5: Train Worker/Dozer directly from Command Center!
+                const w_btn_x: f32 = 16 + 5 * 70;
+                const w_cost = game.types.getUnitStats(.Worker, state.game_state.player_faction).cost;
+                const w_afford = state.game_state.player_money >= w_cost;
+                sprite_renderer_draw_rect(renderer, ctx, w_btn_x, vh - 90, 64, 64, 0.35, 0.32, 0.2, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, w_btn_x + 2, vh - 88, 60, 60, 0.16, 0.15, 0.12, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, w_btn_x + 18, vh - 74, 24, 20, 0.95, 0.78, 0.15, 1.0);
+                sprite_renderer_draw_rect(renderer, ctx, w_btn_x + 42, vh - 76, 6, 24, 0.78, 0.78, 0.82, 1.0);
+                drawNumber(renderer, ctx, w_btn_x + 6, vh - 44, w_cost, if (w_afford) 0.95 else 0.7, if (w_afford) 0.82 else 0.25, 0.1);
             }
         }
     }
