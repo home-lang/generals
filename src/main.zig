@@ -329,6 +329,15 @@ const MinimapPing = struct {
     is_active: bool,
 };
 
+const IncomingStrike = struct {
+    x: f32,
+    y: f32,
+    radius: f32,
+    countdown: f32,
+    source_faction: game.Faction,
+    is_active: bool,
+};
+
 // =============================================================================
 // Main Game State (combines modules with rendering state)
 // =============================================================================
@@ -373,6 +382,8 @@ const MainState = struct {
     floating_texts: [24]FloatingText,
     floating_text_count: usize,
     minimap_ping: MinimapPing,
+    ai_strike: IncomingStrike,
+    ai_strike_cooldown: f32,
     rng_seed: u32,
 
     // Combat system (projectiles, building combat, turrets, counters)
@@ -464,6 +475,8 @@ const MainState = struct {
             .floating_texts = undefined,
             .floating_text_count = 0,
             .minimap_ping = .{ .x = 0, .y = 0, .timer = 0, .is_active = false },
+            .ai_strike = .{ .x = 0, .y = 0, .radius = 105, .countdown = 0, .source_faction = .China, .is_active = false },
+            .ai_strike_cooldown = 75.0,
             .rng_seed = 0x1337C0DE,
             .combat_system = game.CombatSystem.init(),
             .attack_move_mode = false,
@@ -533,6 +546,8 @@ const MainState = struct {
         self.particle_count = 0;
         self.floating_text_count = 0;
         self.minimap_ping = .{ .x = 0, .y = 0, .timer = 0, .is_active = false };
+        self.ai_strike = .{ .x = 0, .y = 0, .radius = 105, .countdown = 0, .source_faction = .China, .is_active = false };
+        self.ai_strike_cooldown = 75.0;
         self.combat_system = game.CombatSystem.init();
         self.attack_move_mode = false;
         self.show_intel_overlay = false;
@@ -1828,13 +1843,14 @@ fn updateGame(state: *MainState, dt: f32) void {
         );
     }
 
-    // Update Generals Powers & apply active strike damage
+    // Update Generals Powers & Hard AI telegraphed tactical strikes
     if (state.powers.update(dt, &state.game_state.unit_manager, &state.game_state.building_manager)) |ev| {
         state.addExplosion(ev.x, ev.y, ev.radius * 0.85);
         playAudioCue(.SuperweaponImpact, state.game_state.player_faction);
         state.enemies_destroyed += ev.kills;
         state.buildings_destroyed += ev.buildings_razed;
     }
+    updateHardAIStrike(state, dt);
 
     // Update fog of war
     updateFogOfWar(state);
@@ -1908,6 +1924,72 @@ fn updateGame(state: *MainState, dt: f32) void {
     state.match_time += dt;
 
     state.frame_count += 1;
+}
+
+fn updateHardAIStrike(state: *MainState, dt: f32) void {
+    if (state.difficulty != .Hard) return;
+
+    if (state.ai_strike.is_active) {
+        state.ai_strike.countdown -= dt;
+        if (state.ai_strike.countdown <= 0) {
+            state.ai_strike.is_active = false;
+            const st = state.ai_strike;
+            state.addExplosion(st.x, st.y, st.radius);
+            state.spawnExplosionBurst(st.x, st.y, 32);
+            playAudioCue(.SuperweaponImpact, state.game_state.player_faction);
+
+            for (state.game_state.unit_manager.getUnits()) |*u| {
+                if (!u.is_alive or u.faction == st.source_faction) continue;
+                const d = u.distanceToPoint(st.x, st.y);
+                if (d <= st.radius) {
+                    const falloff = 1.0 - (d / st.radius) * 0.45;
+                    if (u.takeDamage(135.0 * falloff)) {
+                        state.addExplosion(u.x, u.y, u.size);
+                    }
+                }
+            }
+            for (state.game_state.building_manager.getBuildings()) |*b| {
+                if (!b.is_alive or b.faction == st.source_faction) continue;
+                const d = b.distanceToPoint(st.x, st.y);
+                if (d <= st.radius) {
+                    _ = b.takeDamage(160.0);
+                }
+            }
+        }
+        return;
+    }
+
+    state.ai_strike_cooldown -= dt;
+    if (state.ai_strike_cooldown > 0) return;
+    state.ai_strike_cooldown = 75.0;
+
+    // Verify at least one enemy Command Center is alive to call artillery
+    var caller: ?game.Faction = null;
+    for (state.game_state.building_manager.getBuildings()) |b| {
+        if (b.is_alive and b.faction != state.game_state.player_faction and b.building_type == .CommandCenter) {
+            caller = b.faction;
+            break;
+        }
+    }
+    const enemy_fac = caller orelse return;
+
+    // Target a player combat unit (giving player 3.5s warning to dodge!)
+    for (state.game_state.unit_manager.getUnits()) |u| {
+        if (u.is_alive and u.faction == state.game_state.player_faction and u.unit_type != .Worker) {
+            state.ai_strike = .{
+                .x = u.x,
+                .y = u.y,
+                .radius = 105.0,
+                .countdown = 3.5,
+                .source_faction = enemy_fac,
+                .is_active = true,
+            };
+            state.notifyEva("WARNING: ENEMY ARTILLERY INCOMING - EVADE!", true);
+            state.triggerMinimapPing(u.x, u.y);
+            playAudioCue(.AirRaid, state.game_state.player_faction);
+            return;
+        }
+    }
 }
 
 fn updateAIProduction(state: *MainState, dt: f32) void {
@@ -3402,6 +3484,21 @@ fn renderEffects(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
         const alpha = @min(1.0, (ft.lifetime / ft.max_lifetime) * 1.6);
         drawTextCentered(renderer, ctx, sx + 1, sy + 1, ft.text, 1.45, 0.0, 0.0, 0.0, alpha * 0.8);
         drawTextCentered(renderer, ctx, sx, sy, ft.text, 1.45, ft.r, ft.g, ft.b, alpha);
+    }
+
+    // Telegraphed Hard AI Incoming Artillery Warning Zone
+    if (state.ai_strike.is_active) {
+        const st = state.ai_strike;
+        const sx = state.worldToScreenX(st.x);
+        const sy = state.worldToScreenY(st.y);
+        const pulse: f32 = 0.65 + 0.35 * @sin(@as(f32, @floatFromInt(state.frame_count)) * 0.3);
+        const inner_r = st.radius * (1.0 - st.countdown / 3.5);
+        sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, st.radius, 0.95, 0.12, 0.08, 0.16 * pulse);
+        sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, st.radius, 1.0, 0.18, 0.1, pulse);
+        sprite_renderer_draw_selection_circle(renderer, ctx, sx, sy, @max(6.0, inner_r), 1.0, 0.72, 0.15, 0.9);
+        var tbuf: [24]u8 = undefined;
+        const tstr = std.fmt.bufPrint(&tbuf, "INCOMING {d:.1}S", .{@max(0.0, st.countdown)}) catch "INCOMING!";
+        drawTextCentered(renderer, ctx, sx, sy - 6, tstr, 1.45, 1.0, 0.92, 0.3, 1.0);
     }
 
     // Active Spy Satellite radar sweep ring
