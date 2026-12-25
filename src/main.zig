@@ -338,6 +338,15 @@ const IncomingStrike = struct {
     is_active: bool,
 };
 
+const CraterDecal = struct {
+    x: f32,
+    y: f32,
+    radius: f32,
+    age: f32,
+    max_age: f32,
+    is_active: bool,
+};
+
 // =============================================================================
 // Main Game State (combines modules with rendering state)
 // =============================================================================
@@ -381,6 +390,9 @@ const MainState = struct {
     particle_count: usize,
     floating_texts: [24]FloatingText,
     floating_text_count: usize,
+    craters: [64]CraterDecal,
+    crater_head: usize,
+    crater_count: usize,
     minimap_ping: MinimapPing,
     ai_strike: IncomingStrike,
     ai_strike_cooldown: f32,
@@ -476,6 +488,9 @@ const MainState = struct {
             .particle_count = 0,
             .floating_texts = undefined,
             .floating_text_count = 0,
+            .craters = undefined,
+            .crater_head = 0,
+            .crater_count = 0,
             .minimap_ping = .{ .x = 0, .y = 0, .timer = 0, .is_active = false },
             .ai_strike = .{ .x = 0, .y = 0, .radius = 105, .countdown = 0, .source_faction = .China, .is_active = false },
             .ai_strike_cooldown = 75.0,
@@ -550,6 +565,8 @@ const MainState = struct {
         self.order_marker_count = 0;
         self.particle_count = 0;
         self.floating_text_count = 0;
+        self.crater_head = 0;
+        self.crater_count = 0;
         self.minimap_ping = .{ .x = 0, .y = 0, .timer = 0, .is_active = false };
         self.ai_strike = .{ .x = 0, .y = 0, .radius = 105, .countdown = 0, .source_faction = .China, .is_active = false };
         self.ai_strike_cooldown = 75.0;
@@ -764,6 +781,19 @@ const MainState = struct {
         self.minimap_ping = .{ .x = x, .y = y, .timer = 4.5, .is_active = true };
     }
 
+    pub fn addCrater(self: *MainState, x: f32, y: f32, radius: f32) void {
+        self.craters[self.crater_head] = .{
+            .x = x,
+            .y = y,
+            .radius = radius,
+            .age = 0.0,
+            .max_age = 50.0,
+            .is_active = true,
+        };
+        self.crater_head = (self.crater_head + 1) % self.craters.len;
+        if (self.crater_count < self.craters.len) self.crater_count += 1;
+    }
+
     pub fn addOrderMarker(self: *MainState, x: f32, y: f32, is_attack: bool) void {
         if (self.order_marker_count < 16) {
             self.order_markers[self.order_marker_count] = OrderMarker{
@@ -837,10 +867,34 @@ const MainState = struct {
     pub fn commandSelectedUnits(self: *MainState, target_x: f32, target_y: f32, attack_move: bool) void {
         if (self.selected_unit_count == 0) return;
 
+        // Compute squad centroid to orient battle-line formation perpendicular to travel direction
+        var sum_x: f32 = 0;
+        var sum_y: f32 = 0;
+        var alive_n: usize = 0;
+        for (self.selected_units[0..self.selected_unit_count]) |idx| {
+            if (self.game_state.unit_manager.getUnitConst(idx)) |u| {
+                if (u.is_alive) {
+                    sum_x += u.x;
+                    sum_y += u.y;
+                    alive_n += 1;
+                }
+            }
+        }
+        if (alive_n == 0) return;
+
+        const avg_x = sum_x / @as(f32, @floatFromInt(alive_n));
+        const avg_y = sum_y / @as(f32, @floatFromInt(alive_n));
+        const dx = target_x - avg_x;
+        const dy = target_y - avg_y;
+        const len = @sqrt(dx * dx + dy * dy);
+        const fwd_x: f32 = if (len > 1.0) dx / len else 1.0;
+        const fwd_y: f32 = if (len > 1.0) dy / len else 0.0;
+        const right_x: f32 = -fwd_y;
+        const right_y: f32 = fwd_x;
+
         const spacing: f32 = 34.0;
-        const count = self.selected_unit_count;
-        const cols: usize = @max(1, @as(usize, @intFromFloat(@ceil(@sqrt(@as(f32, @floatFromInt(count)))))));
-        const rows: usize = (count + cols - 1) / cols;
+        const cols: usize = @max(1, @as(usize, @intFromFloat(@ceil(@sqrt(@as(f32, @floatFromInt(alive_n)) * 1.4)))));
+        const rows: usize = (alive_n + cols - 1) / cols;
 
         var i: usize = 0;
         for (self.selected_units[0..self.selected_unit_count]) |idx| {
@@ -848,12 +902,15 @@ const MainState = struct {
                 if (!unit.is_alive) continue;
                 const col = i % cols;
                 const row = i / cols;
-                const offset_x = (@as(f32, @floatFromInt(col)) - @as(f32, @floatFromInt(cols - 1)) * 0.5) * spacing;
-                const offset_y = (@as(f32, @floatFromInt(row)) - @as(f32, @floatFromInt(rows - 1)) * 0.5) * spacing;
+                const lateral = (@as(f32, @floatFromInt(col)) - @as(f32, @floatFromInt(cols - 1)) * 0.5) * spacing;
+                const depth = (@as(f32, @floatFromInt(rows - 1)) * 0.5 - @as(f32, @floatFromInt(row))) * spacing;
+                const dest_x = target_x + right_x * lateral + fwd_x * depth;
+                const dest_y = target_y + right_y * lateral + fwd_y * depth;
+
                 if (attack_move and unit.unit_type != .Worker) {
-                    unit.moveToPath(&self.nav_grid, target_x + offset_x, target_y + offset_y, true);
+                    unit.moveToPath(&self.nav_grid, dest_x, dest_y, true);
                 } else {
-                    unit.moveToPath(&self.nav_grid, target_x + offset_x, target_y + offset_y, false);
+                    unit.moveToPath(&self.nav_grid, dest_x, dest_y, false);
                 }
                 i += 1;
             }
@@ -1855,6 +1912,7 @@ fn updateGame(state: *MainState, dt: f32) void {
     // Update Generals Powers & Hard AI telegraphed tactical strikes
     if (state.powers.update(dt, &state.game_state.unit_manager, &state.game_state.building_manager)) |ev| {
         state.addExplosion(ev.x, ev.y, ev.radius * 0.85);
+        state.addCrater(ev.x, ev.y, ev.radius * 0.45);
         playAudioCue(.SuperweaponImpact, state.game_state.player_faction);
         state.enemies_destroyed += ev.kills;
         state.buildings_destroyed += ev.buildings_razed;
@@ -2341,6 +2399,7 @@ fn processCombat(state: *MainState, dt: f32) void {
             },
             .UnitDestroyed => {
                 state.addExplosion(ev.x, ev.y, ev.radius);
+                state.addCrater(ev.x, ev.y, ev.radius * 0.45);
                 if (visible) {
                     state.spawnExplosionBurst(ev.x, ev.y, 14);
                     playAudioCue(.Explosion, state.game_state.player_faction);
@@ -2358,6 +2417,7 @@ fn processCombat(state: *MainState, dt: f32) void {
             },
             .BuildingDestroyed => {
                 state.addExplosion(ev.x, ev.y, ev.radius);
+                state.addCrater(ev.x, ev.y, ev.radius * 0.65);
                 if (visible) {
                     state.spawnExplosionBurst(ev.x, ev.y, 26);
                     playAudioCue(.BuildingDestroyed, state.game_state.player_faction);
@@ -2460,6 +2520,13 @@ fn updateParticlesAndPopups(state: *MainState, dt: f32) void {
                 0.95,
             );
         }
+    }
+
+    // Age battlefield scorch craters
+    for (state.craters[0..state.crater_count]) |*c| {
+        if (!c.is_active) continue;
+        c.age += dt;
+        if (c.age >= c.max_age) c.is_active = false;
     }
 
     var p_idx: usize = 0;
@@ -2569,8 +2636,9 @@ fn renderGame(renderer: *SpriteRenderer, state: *const MainState) void {
         return;
     }
 
-    // Terrain
+    // Terrain & persistent battlefield scorch craters
     renderTerrain(renderer, &ctx, state);
+    renderCraters(renderer, &ctx, state);
 
     // Supply piles, Oil Derricks & collectible crates
     renderSupplyPiles(renderer, &ctx, state);
@@ -3092,6 +3160,18 @@ fn renderTerrain(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const M
     sprite_renderer_draw_rect(renderer, ctx, map_sx, map_sy + game.WORLD_HEIGHT - 4, game.WORLD_WIDTH, 4, 0.85, 0.65, 0.2, 0.7);
     sprite_renderer_draw_rect(renderer, ctx, map_sx, map_sy, 4, game.WORLD_HEIGHT, 0.85, 0.65, 0.2, 0.7);
     sprite_renderer_draw_rect(renderer, ctx, map_sx + game.WORLD_WIDTH - 4, map_sy, 4, game.WORLD_HEIGHT, 0.85, 0.65, 0.2, 0.7);
+}
+
+fn renderCraters(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
+    for (state.craters[0..state.crater_count]) |c| {
+        if (!c.is_active) continue;
+        const sx = state.worldToScreenX(c.x);
+        const sy = state.worldToScreenY(c.y);
+        if (sx < -60 or sx > state.viewport_w + 60 or sy < -60 or sy > state.viewport_h + 60) continue;
+        const fade = 1.0 - (c.age / c.max_age);
+        sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, c.radius, 0.12, 0.1, 0.08, 0.38 * fade);
+        sprite_renderer_draw_filled_circle(renderer, ctx, sx, sy, c.radius * 0.52, 0.06, 0.05, 0.04, 0.48 * fade);
+    }
 }
 
 fn renderSupplyPiles(renderer: *SpriteRenderer, ctx: *RenderContext, state: *const MainState) void {
