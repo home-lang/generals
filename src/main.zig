@@ -2043,18 +2043,24 @@ fn updateGame(state: *MainState, dt: f32) void {
         playAudioCue(.UnitReady, state.game_state.player_faction);
     }
 
-    // Update AI production queues & AI controllers (with A* bridge/obstacle nav!)
+    // Update AI production queues & AI controllers (with map obstacle awareness, Oil Derricks & A* nav!)
     updateAIProduction(state, dt);
+    var ai_built_any = false;
     for (0..2) |i| {
-        state.ai_enemies[i].updateWithNav(
+        if (state.ai_enemies[i].updateWithContext(
             dt,
+            state.current_map,
             &state.game_state.unit_manager,
             &state.game_state.building_manager,
             &state.ai_production[i],
             &state.ai_money[i],
             &state.nav_grid,
-        );
+            &state.derrick_manager,
+        )) {
+            ai_built_any = true;
+        }
     }
+    if (ai_built_any) state.rebuildNavGrid();
 
     // Update Generals Powers & Hard AI telegraphed tactical strikes
     if (state.powers.update(dt, &state.game_state.unit_manager, &state.game_state.building_manager)) |ev| {

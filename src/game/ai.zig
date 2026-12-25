@@ -4,6 +4,8 @@ const types = @import("types.zig");
 const units = @import("units.zig");
 const buildings = @import("buildings.zig");
 const pathing = @import("pathing.zig");
+const maps = @import("maps.zig");
+const resources = @import("resources.zig");
 
 pub const AIState = enum {
     Idle,
@@ -21,6 +23,7 @@ pub const AIController = struct {
     attack_timer: f32,
     attack_interval: f32,
     income_timer: f32,
+    oil_timer: f32,
     max_army: usize,
     build_step: u32,
     last_attack_target_x: f32,
@@ -41,6 +44,7 @@ pub const AIController = struct {
                 .attack_timer = 0,
                 .attack_interval = 75.0,
                 .income_timer = 0,
+                .oil_timer = 32.0,
                 .max_army = 6,
                 .build_step = 0,
                 .last_attack_target_x = 0,
@@ -55,6 +59,7 @@ pub const AIController = struct {
                 .attack_timer = 0,
                 .attack_interval = 50.0,
                 .income_timer = 0,
+                .oil_timer = 22.0,
                 .max_army = 10,
                 .build_step = 0,
                 .last_attack_target_x = 0,
@@ -69,6 +74,7 @@ pub const AIController = struct {
                 .attack_timer = 0,
                 .attack_interval = 35.0,
                 .income_timer = 0,
+                .oil_timer = 15.0,
                 .max_army = 15,
                 .build_step = 0,
                 .last_attack_target_x = 0,
@@ -97,9 +103,26 @@ pub const AIController = struct {
         ai_money: *i32,
         nav_grid: ?*const pathing.NavGrid,
     ) void {
+        _ = self.updateWithContext(dt, .DesertFury, unit_manager, building_manager, production_queue, ai_money, nav_grid, null);
+    }
+
+    /// Full tactical AI step. Returns true if the AI constructed a new building (so NavGrid can refresh).
+    pub fn updateWithContext(
+        self: *AIController,
+        dt: f32,
+        map_type: types.MapType,
+        unit_manager: *units.UnitManager,
+        building_manager: *buildings.BuildingManager,
+        production_queue: *buildings.ProductionQueue,
+        ai_money: *i32,
+        nav_grid: ?*const pathing.NavGrid,
+        derrick_manager: ?*const resources.OilDerrickManager,
+    ) bool {
+        var built_structure = false;
         self.think_timer += dt;
         self.attack_timer += dt;
         self.income_timer += dt;
+        self.oil_timer -= dt;
 
         // Passive supply trickle scaled by difficulty
         if (self.income_timer >= 2.0) {
@@ -114,8 +137,21 @@ pub const AIController = struct {
 
         if (self.think_timer >= self.think_interval) {
             self.think_timer = 0;
-            self.manageBase(building_manager, ai_money);
+            if (self.manageBase(map_type, building_manager, ai_money)) {
+                built_structure = true;
+            }
             self.think(unit_manager, building_manager, production_queue, ai_money);
+        }
+
+        if (self.oil_timer <= 0) {
+            self.oil_timer = switch (self.difficulty) {
+                .Easy => 38.0,
+                .Normal => 26.0,
+                .Hard => 18.0,
+            };
+            if (derrick_manager) |dm| {
+                self.contestOilDerricks(unit_manager, building_manager, nav_grid, dm);
+            }
         }
 
         if (self.attack_timer >= self.attack_interval) {
@@ -123,7 +159,8 @@ pub const AIController = struct {
             self.launchAttack(unit_manager, building_manager, nav_grid);
         }
 
-        self.defendBase(unit_manager, building_manager);
+        self.defendBase(unit_manager, building_manager, nav_grid);
+        return built_structure;
     }
 
     fn getBaseCenter(self: *const AIController, building_manager: *const buildings.BuildingManager) struct { x: f32, y: f32 } {
@@ -144,6 +181,7 @@ pub const AIController = struct {
         base_x: f32,
         base_y: f32,
         btype: types.BuildingType,
+        map_type: types.MapType,
         building_manager: *const buildings.BuildingManager,
     ) ?struct { x: f32, y: f32 } {
         const stats = types.getBuildingStats(btype);
@@ -157,11 +195,14 @@ pub const AIController = struct {
             .{ dir_x * 260.0, dir_y * 30.0 },
             .{ dir_x * 20.0, dir_y * 250.0 },
             .{ -dir_x * 95.0, dir_y * 115.0 },
+            .{ dir_x * 110.0, -dir_y * 95.0 },
         };
         for (offsets) |off| {
             const x = std.math.clamp(base_x + off[0] - stats.width * 0.5, 24.0, types.WORLD_WIDTH - stats.width - 24.0);
             const y = std.math.clamp(base_y + off[1] - stats.height * 0.5, 24.0, types.WORLD_HEIGHT - stats.height - 24.0);
-            if (!building_manager.overlapsRect(x, y, stats.width, stats.height, 14.0)) {
+            if (!building_manager.overlapsRect(x, y, stats.width, stats.height, 14.0) and
+                !maps.overlapsMapObstacle(map_type, x, y, stats.width, stats.height, 8.0))
+            {
                 return .{ .x = x, .y = y };
             }
         }
@@ -170,12 +211,14 @@ pub const AIController = struct {
 
     fn manageBase(
         self: *AIController,
+        map_type: types.MapType,
         building_manager: *buildings.BuildingManager,
         ai_money: *i32,
-    ) void {
+    ) bool {
         var has_cc = false;
         var has_barracks = false;
         var has_factory = false;
+        var has_supply = false;
         var turret_count: usize = 0;
 
         for (building_manager.getBuildings()) |*b| {
@@ -184,6 +227,7 @@ pub const AIController = struct {
                 .CommandCenter => has_cc = true,
                 .Barracks => has_barracks = true,
                 .WarFactory => has_factory = true,
+                .SupplyCenter => has_supply = true,
                 .DefenseTurret => turret_count += 1,
                 else => {},
             }
@@ -199,7 +243,7 @@ pub const AIController = struct {
             }
         }
 
-        if (!has_cc) return;
+        if (!has_cc) return false;
         const base = self.getBaseCenter(building_manager);
 
         // 1. Keep power positive for USA/China
@@ -207,23 +251,34 @@ pub const AIController = struct {
             const pwr = building_manager.calculatePower(self.faction);
             const pp_cost = types.getBuildingStats(.PowerPlant).cost;
             if (pwr.net < 2 and ai_money.* >= pp_cost) {
-                if (findOpenBuildSpot(base.x, base.y, .PowerPlant, building_manager)) |pos| {
+                if (findOpenBuildSpot(base.x, base.y, .PowerPlant, map_type, building_manager)) |pos| {
                     if (building_manager.addBuilding(buildings.Building.create(pos.x, pos.y, .PowerPlant, self.faction)) != null) {
                         ai_money.* -= pp_cost;
-                        return;
+                        return true;
                     }
                 }
             }
         }
 
-        // 2. Rebuild lost Barracks or War Factory
+        // 2. Rebuild lost Supply Center, Barracks, or War Factory
+        if (!has_supply) {
+            const cost = types.getBuildingStats(.SupplyCenter).cost;
+            if (ai_money.* >= cost) {
+                if (findOpenBuildSpot(base.x, base.y, .SupplyCenter, map_type, building_manager)) |pos| {
+                    if (building_manager.addBuilding(buildings.Building.create(pos.x, pos.y, .SupplyCenter, self.faction)) != null) {
+                        ai_money.* -= cost;
+                        return true;
+                    }
+                }
+            }
+        }
         if (!has_barracks) {
             const cost = types.getBuildingStats(.Barracks).cost;
             if (ai_money.* >= cost) {
-                if (findOpenBuildSpot(base.x, base.y, .Barracks, building_manager)) |pos| {
+                if (findOpenBuildSpot(base.x, base.y, .Barracks, map_type, building_manager)) |pos| {
                     if (building_manager.addBuilding(buildings.Building.create(pos.x, pos.y, .Barracks, self.faction)) != null) {
                         ai_money.* -= cost;
-                        return;
+                        return true;
                     }
                 }
             }
@@ -231,10 +286,10 @@ pub const AIController = struct {
         if (!has_factory) {
             const cost = types.getBuildingStats(.WarFactory).cost;
             if (ai_money.* >= cost + 200) {
-                if (findOpenBuildSpot(base.x, base.y, .WarFactory, building_manager)) |pos| {
+                if (findOpenBuildSpot(base.x, base.y, .WarFactory, map_type, building_manager)) |pos| {
                     if (building_manager.addBuilding(buildings.Building.create(pos.x, pos.y, .WarFactory, self.faction)) != null) {
                         ai_money.* -= cost;
-                        return;
+                        return true;
                     }
                 }
             }
@@ -249,13 +304,15 @@ pub const AIController = struct {
         if (turret_count < max_turrets) {
             const t_cost = types.getBuildingStats(.DefenseTurret).cost;
             if (ai_money.* >= t_cost + 400) {
-                if (findOpenBuildSpot(base.x, base.y, .DefenseTurret, building_manager)) |pos| {
+                if (findOpenBuildSpot(base.x, base.y, .DefenseTurret, map_type, building_manager)) |pos| {
                     if (building_manager.addBuilding(buildings.Building.create(pos.x, pos.y, .DefenseTurret, self.faction)) != null) {
                         ai_money.* -= t_cost;
+                        return true;
                     }
                 }
             }
         }
+        return false;
     }
 
     fn think(
@@ -457,10 +514,49 @@ pub const AIController = struct {
         }
     }
 
+    fn contestOilDerricks(
+        self: *AIController,
+        unit_manager: *units.UnitManager,
+        building_manager: *const buildings.BuildingManager,
+        nav_grid: ?*const pathing.NavGrid,
+        derrick_manager: *const resources.OilDerrickManager,
+    ) void {
+        const base = self.getBaseCenter(building_manager);
+        var best_idx: ?usize = null;
+        var best_dist_sq: f32 = 1e12;
+        for (derrick_manager.derricks[0..derrick_manager.count], 0..) |d, i| {
+            if (d.owner != null and d.owner.? == self.faction) continue;
+            const dx = d.x - base.x;
+            const dy = d.y - base.y;
+            const d2 = dx * dx + dy * dy;
+            if (d2 < best_dist_sq) {
+                best_dist_sq = d2;
+                best_idx = i;
+            }
+        }
+        const target_idx = best_idx orelse return;
+        const derrick = derrick_manager.derricks[target_idx];
+
+        // Dispatch up to 2 idle ground combat units to capture the Oil Derrick
+        var sent: usize = 0;
+        for (unit_manager.units[0..unit_manager.count]) |*u| {
+            if (sent >= 2) break;
+            if (!u.is_alive or u.faction != self.faction or u.unit_type == .Worker or u.is_aircraft) continue;
+            if (!u.isIdle()) continue;
+            if (nav_grid) |grid| {
+                u.moveToPath(grid, derrick.x, derrick.y, true);
+            } else {
+                u.attackMoveTo(derrick.x, derrick.y);
+            }
+            sent += 1;
+        }
+    }
+
     fn defendBase(
         self: *AIController,
         unit_manager: *units.UnitManager,
         building_manager: *buildings.BuildingManager,
+        nav_grid: ?*const pathing.NavGrid,
     ) void {
         // Check if any enemy is threatening one of our buildings
         var threat_x: f32 = 0;
@@ -488,7 +584,11 @@ pub const AIController = struct {
             for (unit_manager.units[0..unit_manager.count]) |*unit| {
                 if (unit.faction != self.faction or !unit.is_alive or unit.unit_type == .Worker) continue;
                 if (unit.isIdle()) {
-                    unit.attackMoveTo(threat_x, threat_y);
+                    if (nav_grid) |grid| {
+                        unit.moveToPath(grid, threat_x, threat_y, true);
+                    } else {
+                        unit.attackMoveTo(threat_x, threat_y);
+                    }
                 }
             }
         }
@@ -530,6 +630,7 @@ test "AI repairs damaged buildings and constructs defense turrets" {
     _ = bm.addBuilding(buildings.Building.create(1400, 1000, .PowerPlant, .China));
     _ = bm.addBuilding(buildings.Building.create(1300, 1000, .Barracks, .China));
     _ = bm.addBuilding(buildings.Building.create(1500, 880, .WarFactory, .China));
+    _ = bm.addBuilding(buildings.Building.create(1400, 880, .SupplyCenter, .China));
     bm.buildings[cc_idx].health = 1000;
 
     ai.update(2.5, &um, &bm, &pq, &money);
@@ -540,4 +641,33 @@ test "AI repairs damaged buildings and constructs defense turrets" {
         if (b.is_alive and b.faction == .China and b.building_type == .DefenseTurret) turrets += 1;
     }
     try std.testing.expect(turrets >= 1);
+}
+
+test "AI avoids river obstacles when building and dispatches units to capture Oil Derricks" {
+    var ai = AIController.initWithDifficulty(.China, .Hard);
+    var um = units.UnitManager.init();
+    var bm = buildings.BuildingManager.init();
+    var pq = buildings.ProductionQueue.init();
+    var dm = resources.OilDerrickManager.init();
+    dm.addDerrick(1140, 1180);
+    var money: i32 = 4000;
+
+    // Place base close to Twin Rivers water
+    _ = bm.addBuilding(buildings.Building.create(1020, 420, .CommandCenter, .China));
+    _ = bm.addBuilding(buildings.Building.create(1140, 420, .PowerPlant, .China));
+    _ = bm.addBuilding(buildings.Building.create(1140, 500, .SupplyCenter, .China));
+    const tank_idx = um.addUnit(units.Unit.create(1100, 580, .China, .Battlemaster)).?;
+    const grid = pathing.NavGrid.buildFromMapAndBuildings(.TwinRivers, &bm);
+
+    ai.oil_timer = 0.0;
+    const built = ai.updateWithContext(2.0, .TwinRivers, &um, &bm, &pq, &money, &grid, &dm);
+    try std.testing.expect(built);
+    // Verify no AI building overlaps Twin Rivers deep water
+    for (bm.getBuildings()) |b| {
+        if (!b.is_alive) continue;
+        try std.testing.expect(!maps.overlapsMapObstacle(.TwinRivers, b.x, b.y, b.width, b.height, 0));
+    }
+    // Tank should have been dispatched toward the neutral Oil Derrick!
+    try std.testing.expect(um.units[tank_idx].attack_move);
+    try std.testing.expectApproxEqAbs(@as(f32, 1140.0), um.units[tank_idx].attack_move_x, 1.0);
 }
