@@ -225,6 +225,21 @@ pub const Mat4 = extern struct {
         };
     }
 
+    /// Right-handed orthographic projection for Metal NDC depth [0, 1] (used by 2048x2048 Sun Shadow Map).
+    pub fn orthoMetal(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) Mat4 {
+        const rl = 1.0 / (right - left);
+        const tb = 1.0 / (top - bottom);
+        const nf = 1.0 / (near - far);
+        return .{
+            .cols = .{
+                .{ 2.0 * rl, 0, 0, 0 },
+                .{ 0, 2.0 * tb, 0, 0 },
+                .{ 0, 0, nf, 0 },
+                .{ -(right + left) * rl, -(top + bottom) * tb, near * nf, 1 },
+            },
+        };
+    }
+
     pub fn transformPoint(m: Mat4, p: Vec3) Vec3 {
         return .{
             .x = m.cols[0][0] * p.x + m.cols[1][0] * p.y + m.cols[2][0] * p.z + m.cols[3][0],

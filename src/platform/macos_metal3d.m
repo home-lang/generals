@@ -40,13 +40,14 @@ typedef struct {
 typedef struct {
     float view_proj[16];
     float model[16];
+    float light_vp[16];
     float sun_dir[4];
     float sun_diffuse[4];
     float sun_ambient[4];
     float house_color[4];
     float flash_tint[4]; // xyz = color, w = blend strength (SuperHackers decoupled flash)
-    float camera_pos[4];
-    float world_bounds[4]; // xy = map world width/height, z = fog_enabled (0 or 1), w = anim_time
+    float camera_pos[4]; // xyz = camera eye, w = alpha_mult (1.0 normal, 0.42 stealth cloak)
+    float world_bounds[4]; // xy = map world width/height, z = fog_enabled (0 or 1), w = shadow_enabled (0 or 1)
 } MetalUniforms3D;
 
 typedef struct {
@@ -83,6 +84,11 @@ static uint32_t g_nextMeshId = 1;
 static id<CAMetalDrawable> g_curDrawable = nil;
 static id<MTLCommandBuffer> g_curCmdBuf = nil;
 static id<MTLRenderCommandEncoder> g_curEncoder = nil;
+static id<MTLTexture> g_shadowTex = nil;
+static id<MTLRenderPipelineState> g_pipeShadow = nil;
+static id<MTLSamplerState> g_sampShadow = nil;
+static float g_frameLightVP[16];
+static bool g_shadowReady = false;
 
 static id<MTLBuffer> g_fx3dBufs[NUM_RING_FRAMES];
 static uint32_t g_fx3dCount = 0;
@@ -112,6 +118,7 @@ struct Vertex3D {
 struct Uniforms3D {
     float4x4 view_proj;
     float4x4 model;
+    float4x4 light_vp;
     float4 sun_dir;
     float4 sun_diffuse;
     float4 sun_ambient;
@@ -121,12 +128,43 @@ struct Uniforms3D {
     float4 world_bounds;
 };
 
+struct ShadowUniforms {
+    float4x4 light_vp;
+    float4x4 model;
+};
+
 struct V3DOut {
     float4 clip_pos [[position]];
     float3 world_pos;
     float3 world_normal;
     float2 uv;
+    float4 shadow_pos;
 };
+
+vertex float4 vert_shadow(uint vid [[vertex_id]],
+                          const device Vertex3D *verts [[buffer(0)]],
+                          constant ShadowUniforms &su [[buffer(1)]]) {
+    float4 wp = su.model * float4(verts[vid].pos, 1.0);
+    return su.light_vp * wp;
+}
+
+static inline float sample_shadow_pcf(depth2d<float> smap, sampler ssamp, float4 shadow_pos) {
+    float3 proj = shadow_pos.xyz / max(shadow_pos.w, 0.0001);
+    float2 uv = float2(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
+    if (uv.x <= 0.01 || uv.x >= 0.99 || uv.y <= 0.01 || uv.y >= 0.99 || proj.z <= 0.0 || proj.z >= 1.0) {
+        return 1.0;
+    }
+    float bias = 0.0018;
+    float depth = proj.z - bias;
+    float2 texel = float2(1.0 / 2048.0);
+    float sum = 0.0;
+    for (int oy = -1; oy <= 1; oy++) {
+        for (int ox = -1; ox <= 1; ox++) {
+            sum += smap.sample_compare(ssamp, uv + float2(ox, oy) * texel, depth);
+        }
+    }
+    return mix(0.46, 1.0, sum / 9.0);
+}
 
 vertex V3DOut vert_w3d(uint vid [[vertex_id]],
                        const device Vertex3D *verts [[buffer(0)]],
@@ -138,13 +176,16 @@ vertex V3DOut vert_w3d(uint vid [[vertex_id]],
     float3x3 nm = float3x3(u.model[0].xyz, u.model[1].xyz, u.model[2].xyz);
     o.world_normal = normalize(nm * verts[vid].normal);
     o.uv = verts[vid].uv;
+    o.shadow_pos = u.light_vp * wp;
     return o;
 }
 
 fragment float4 frag_w3d(V3DOut in [[stage_in]],
                          constant Uniforms3D &u [[buffer(1)]],
                          texture2d<float> tex [[texture(0)]],
-                         sampler samp [[sampler(0)]]) {
+                         depth2d<float> shadow_map [[texture(2)]],
+                         sampler samp [[sampler(0)]],
+                         sampler shadow_samp [[sampler(2)]]) {
     float4 base = tex.sample(samp, in.uv);
     if (base.a < 0.35) discard_fragment();
 
@@ -154,14 +195,14 @@ fragment float4 frag_w3d(V3DOut in [[stage_in]],
     float3 N = normalize(in.world_normal);
     float3 L = normalize(u.sun_dir.xyz);
     float ndotl = max(dot(N, L), 0.0);
-    // Subtle sky-ground hemisphere ambient + directional sun
+    float sh = (u.world_bounds.w > 0.5) ? sample_shadow_pcf(shadow_map, shadow_samp, in.shadow_pos) : 1.0;
     float hemi = 0.85 + 0.15 * clamp(N.z, -1.0, 1.0);
-    float3 lit = albedo * (u.sun_ambient.rgb * hemi + u.sun_diffuse.rgb * ndotl);
+    float3 lit = albedo * (u.sun_ambient.rgb * hemi + u.sun_diffuse.rgb * ndotl * sh);
 
     // Subtle specular sheen for metallic tanks/structures
     float3 V = normalize(u.camera_pos.xyz - in.world_pos);
     float3 H = normalize(L + V);
-    float spec = pow(max(dot(N, H), 0.0), 24.0) * 0.14;
+    float spec = pow(max(dot(N, H), 0.0), 24.0) * 0.15 * sh;
     lit += u.sun_diffuse.rgb * spec;
 
     // SuperHackers decoupled flash tint (guaranteed clean restoration when w == 0)
@@ -171,25 +212,28 @@ fragment float4 frag_w3d(V3DOut in [[stage_in]],
     float dist = length(u.camera_pos.xyz - in.world_pos);
     float fog = clamp((dist - 1200.0) / 2600.0, 0.0, 0.42);
     float3 haze = float3(0.76, 0.72, 0.64);
-    return float4(mix(lit, haze, fog), base.a);
+    return float4(mix(lit, haze, fog), base.a * u.camera_pos.w);
 }
 
 fragment float4 frag_terrain(V3DOut in [[stage_in]],
                              constant Uniforms3D &u [[buffer(1)]],
                              texture2d<float> tex [[texture(0)]],
                              texture2d<float> fog_tex [[texture(1)]],
+                             depth2d<float> shadow_map [[texture(2)]],
                              sampler samp [[sampler(0)]],
-                             sampler fog_samp [[sampler(1)]]) {
+                             sampler fog_samp [[sampler(1)]],
+                             sampler shadow_samp [[sampler(2)]]) {
     float4 base = tex.sample(samp, in.uv);
     float3 N = normalize(in.world_normal);
     float3 L = normalize(u.sun_dir.xyz);
     float ndotl = max(dot(N, L), 0.0);
+    float sh = (u.world_bounds.w > 0.5) ? sample_shadow_pcf(shadow_map, shadow_samp, in.shadow_pos) : 1.0;
 
     // Enhance steep cliff contrast & elevation warmth (authentic Generals desert/alpine look)
     float slope = clamp(1.0 - N.z, 0.0, 1.0);
     float3 cliff_tint = mix(float3(1.0, 1.0, 1.0), float3(0.70, 0.64, 0.58), smoothstep(0.18, 0.55, slope));
     float3 albedo = base.rgb * cliff_tint * u.house_color.rgb;
-    float3 lit = albedo * (u.sun_ambient.rgb * 0.92 + u.sun_diffuse.rgb * (0.20 + 0.88 * ndotl));
+    float3 lit = albedo * (u.sun_ambient.rgb * 0.92 + u.sun_diffuse.rgb * (0.18 + 0.90 * ndotl) * sh);
 
     // Real bilinear-smoothed 3D Fog of War & Shroud projection on terrain!
     if (u.world_bounds.z > 0.5) {
@@ -381,6 +425,27 @@ Metal3DRenderer metal3d_create(void *ns_window) {
         sdClamp.tAddressMode = MTLSamplerAddressModeClampToEdge;
         id<MTLSamplerState> sampClamp = [dev newSamplerStateWithDescriptor:sdClamp];
 
+        // 2048x2048 Directional Sun Shadow Map Texture + Depth-Only Pipeline + PCF Compare Sampler
+        MTLTextureDescriptor *shDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                                                          width:2048 height:2048 mipmapped:NO];
+        shDesc.storageMode = MTLStorageModePrivate;
+        shDesc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        g_shadowTex = [dev newTextureWithDescriptor:shDesc];
+
+        MTLRenderPipelineDescriptor *pShadow = [[MTLRenderPipelineDescriptor alloc] init];
+        pShadow.vertexFunction = [lib newFunctionWithName:@"vert_shadow"];
+        pShadow.fragmentFunction = nil;
+        pShadow.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        g_pipeShadow = [dev newRenderPipelineStateWithDescriptor:pShadow error:&err];
+
+        MTLSamplerDescriptor *sdShadow = [[MTLSamplerDescriptor alloc] init];
+        sdShadow.minFilter = MTLSamplerMinMagFilterLinear;
+        sdShadow.magFilter = MTLSamplerMinMagFilterLinear;
+        sdShadow.compareFunction = MTLCompareFunctionLessEqual;
+        sdShadow.sAddressMode = MTLSamplerAddressModeClampToEdge;
+        sdShadow.tAddressMode = MTLSamplerAddressModeClampToEdge;
+        g_sampShadow = [dev newSamplerStateWithDescriptor:sdShadow];
+
         // Default white 1x1 texture at slot 0
         MTLTextureDescriptor *wd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                                                       width:1 height:1 mipmapped:NO];
@@ -507,12 +572,18 @@ void metal3d_set_frame_camera(const float *view_proj_16,
     g_frameSunAmb[0] = amb_r; g_frameSunAmb[1] = amb_g; g_frameSunAmb[2] = amb_b; g_frameSunAmb[3] = 1.0f;
 }
 
+typedef struct {
+    float light_vp[16];
+    float model[16];
+} MetalShadowUniforms;
+
 void metal3d_set_frame_fog(uint32_t fog_tex_id, float world_w, float world_h, bool fog_enabled, float anim_time) {
+    (void)anim_time;
     g_frameFogTexId = fog_tex_id;
     g_frameWorldBounds[0] = world_w > 1.0f ? world_w : 3100.0f;
     g_frameWorldBounds[1] = world_h > 1.0f ? world_h : 3100.0f;
     g_frameWorldBounds[2] = fog_enabled ? 1.0f : 0.0f;
-    g_frameWorldBounds[3] = anim_time;
+    g_frameWorldBounds[3] = g_shadowReady ? 1.0f : 0.0f;
 }
 
 bool metal3d_begin_frame(Metal3DRenderer *r, void *ns_window, float clear_r, float clear_g, float clear_b) {
@@ -542,54 +613,99 @@ bool metal3d_begin_frame(Metal3DRenderer *r, void *ns_window, float clear_r, flo
         id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)r->queue;
         id<MTLCommandBuffer> cmdBuf = [queue commandBuffer];
 
-        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-        rp.colorAttachments[0].texture = drawable.texture;
-        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-        rp.colorAttachments[0].clearColor = MTLClearColorMake(clear_r, clear_g, clear_b, 1.0);
-
-        rp.depthAttachment.texture = (__bridge id<MTLTexture>)r->depth_tex;
-        rp.depthAttachment.loadAction = MTLLoadActionClear;
-        rp.depthAttachment.storeAction = MTLStoreActionDontCare;
-        rp.depthAttachment.clearDepth = 1.0;
-
-        id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:rp];
-        [enc setCullMode:MTLCullModeNone];
-
         g_curDrawable = drawable;
         g_curCmdBuf = cmdBuf;
-        g_curEncoder = enc;
+        g_curEncoder = nil;
+        g_shadowReady = false;
         g_frameRing = (g_frameRing + 1) % NUM_RING_FRAMES;
         g_fx3dCount = 0;
         g_hud2dCount = 0;
         r->in_frame = true;
+        (void)clear_r; (void)clear_g; (void)clear_b;
         return true;
     }
+}
+
+void metal3d_begin_shadow_pass(Metal3DRenderer *r, const float *light_vp_16) {
+    if (!r || !r->in_frame || !g_curCmdBuf || !g_shadowTex || !g_pipeShadow) return;
+    memcpy(g_frameLightVP, light_vp_16, sizeof(float) * 16);
+    MTLRenderPassDescriptor *sp = [MTLRenderPassDescriptor renderPassDescriptor];
+    sp.depthAttachment.texture = g_shadowTex;
+    sp.depthAttachment.loadAction = MTLLoadActionClear;
+    sp.depthAttachment.storeAction = MTLStoreActionStore;
+    sp.depthAttachment.clearDepth = 1.0;
+    id<MTLRenderCommandEncoder> enc = [g_curCmdBuf renderCommandEncoderWithDescriptor:sp];
+    [enc setRenderPipelineState:g_pipeShadow];
+    [enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)r->depth_state_opaque];
+    [enc setDepthBias:1.5f slopeScale:2.0f clamp:0.01f];
+    [enc setCullMode:MTLCullModeNone];
+    g_curEncoder = enc;
+    g_shadowReady = true;
+}
+
+void metal3d_draw_shadow_mesh(Metal3DRenderer *r, uint32_t mesh_id, const float *model_16) {
+    if (!r || !r->in_frame || !g_curEncoder || mesh_id == 0 || mesh_id >= g_nextMeshId) return;
+    GpuMeshSlot *slot = &g_meshes[mesh_id];
+    if (!slot->vbuf || !slot->ibuf || slot->index_count == 0) return;
+    MetalShadowUniforms su;
+    memcpy(su.light_vp, g_frameLightVP, sizeof(float) * 16);
+    memcpy(su.model, model_16, sizeof(float) * 16);
+    [g_curEncoder setVertexBuffer:slot->vbuf offset:0 atIndex:0];
+    [g_curEncoder setVertexBytes:&su length:sizeof(su) atIndex:1];
+    [g_curEncoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                             indexCount:slot->index_count
+                              indexType:MTLIndexTypeUInt32
+                            indexBuffer:slot->ibuf
+                      indexBufferOffset:0];
+}
+
+void metal3d_end_shadow_pass(Metal3DRenderer *r, float clear_r, float clear_g, float clear_b) {
+    if (!r || !r->in_frame || !g_curCmdBuf || !g_curDrawable) return;
+    if (g_curEncoder) {
+        [g_curEncoder endEncoding];
+        g_curEncoder = nil;
+    }
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = g_curDrawable.texture;
+    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    rp.colorAttachments[0].clearColor = MTLClearColorMake(clear_r, clear_g, clear_b, 1.0);
+    rp.depthAttachment.texture = (__bridge id<MTLTexture>)r->depth_tex;
+    rp.depthAttachment.loadAction = MTLLoadActionClear;
+    rp.depthAttachment.storeAction = MTLStoreActionDontCare;
+    rp.depthAttachment.clearDepth = 1.0;
+    id<MTLRenderCommandEncoder> enc = [g_curCmdBuf renderCommandEncoderWithDescriptor:rp];
+    [enc setCullMode:MTLCullModeNone];
+    g_curEncoder = enc;
 }
 
 void metal3d_draw_mesh(Metal3DRenderer *r, uint32_t mesh_id, uint32_t tex_id,
                        const float *model_16, bool is_terrain,
                        float hc_r, float hc_g, float hc_b, float hc_blend,
-                       float flash_r, float flash_g, float flash_b, float flash_blend) {
+                       float flash_r, float flash_g, float flash_b, float flash_blend,
+                       float alpha_mult) {
     if (!r || !r->in_frame || !g_curEncoder || mesh_id == 0 || mesh_id >= g_nextMeshId) return;
     GpuMeshSlot *slot = &g_meshes[mesh_id];
     if (!slot->vbuf || !slot->ibuf || slot->index_count == 0) return;
 
     id<MTLRenderPipelineState> pipe = (__bridge id<MTLRenderPipelineState>)(is_terrain ? r->pipeline_terrain : r->pipeline_w3d);
-    id<MTLDepthStencilState> ds = (__bridge id<MTLDepthStencilState>)r->depth_state_opaque;
+    id<MTLDepthStencilState> ds = (__bridge id<MTLDepthStencilState>)((alpha_mult < 0.99f) ? r->depth_state_readonly : r->depth_state_opaque);
     id<MTLSamplerState> samp = (__bridge id<MTLSamplerState>)r->sampler_repeat;
     id<MTLTexture> tex = (tex_id < g_nextTexId && g_textures[tex_id]) ? g_textures[tex_id] : g_textures[0];
 
     MetalUniforms3D u;
     memcpy(u.view_proj, g_frameViewProj, sizeof(float) * 16);
     memcpy(u.model, model_16, sizeof(float) * 16);
+    memcpy(u.light_vp, g_frameLightVP, sizeof(float) * 16);
     memcpy(u.sun_dir, g_frameSunDir, sizeof(float) * 4);
     memcpy(u.sun_diffuse, g_frameSunDiff, sizeof(float) * 4);
     memcpy(u.sun_ambient, g_frameSunAmb, sizeof(float) * 4);
     u.house_color[0] = hc_r; u.house_color[1] = hc_g; u.house_color[2] = hc_b; u.house_color[3] = hc_blend;
     u.flash_tint[0] = flash_r; u.flash_tint[1] = flash_g; u.flash_tint[2] = flash_b; u.flash_tint[3] = flash_blend;
     memcpy(u.camera_pos, g_frameCamPos, sizeof(float) * 4);
+    u.camera_pos[3] = alpha_mult;
     memcpy(u.world_bounds, g_frameWorldBounds, sizeof(float) * 4);
+    u.world_bounds[3] = g_shadowReady ? 1.0f : 0.0f;
 
     [g_curEncoder setRenderPipelineState:pipe];
     [g_curEncoder setDepthStencilState:ds];
@@ -603,6 +719,10 @@ void metal3d_draw_mesh(Metal3DRenderer *r, uint32_t mesh_id, uint32_t tex_id,
         id<MTLSamplerState> fogSamp = (__bridge id<MTLSamplerState>)r->sampler_clamp;
         [g_curEncoder setFragmentTexture:fogTex atIndex:1];
         [g_curEncoder setFragmentSamplerState:fogSamp atIndex:1];
+    }
+    if (g_shadowTex && g_sampShadow) {
+        [g_curEncoder setFragmentTexture:g_shadowTex atIndex:2];
+        [g_curEncoder setFragmentSamplerState:g_sampShadow atIndex:2];
     }
     [g_curEncoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
                              indexCount:slot->index_count

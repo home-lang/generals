@@ -61,6 +61,9 @@ pub extern "c" fn metal3d_set_frame_camera(
     amb_b: f32,
 ) void;
 pub extern "c" fn metal3d_begin_frame(r: *Metal3DRenderer, ns_window: ?*anyopaque, clear_r: f32, clear_g: f32, clear_b: f32) bool;
+pub extern "c" fn metal3d_begin_shadow_pass(r: *Metal3DRenderer, light_vp_16: *const [16]f32) void;
+pub extern "c" fn metal3d_draw_shadow_mesh(r: *Metal3DRenderer, mesh_id: u32, model_16: *const [16]f32) void;
+pub extern "c" fn metal3d_end_shadow_pass(r: *Metal3DRenderer, clear_r: f32, clear_g: f32, clear_b: f32) void;
 pub extern "c" fn metal3d_draw_mesh(
     r: *Metal3DRenderer,
     mesh_id: u32,
@@ -75,6 +78,7 @@ pub extern "c" fn metal3d_draw_mesh(
     flash_g: f32,
     flash_b: f32,
     flash_blend: f32,
+    alpha_mult: f32,
 ) void;
 pub extern "c" fn metal3d_push_fx3d_tri(
     x0: f32, y0: f32, z0: f32,
@@ -395,6 +399,35 @@ pub const AssetCache = struct {
         metal3d_update_rgba_texture(self.renderer, fog_tex_id, 64, 64, &px);
     }
 
+    pub fn drawModelShadow(
+        self: *AssetCache,
+        gm: *const GpuModel,
+        world_pos: math.Vec3,
+        yaw_rad: f32,
+        turret_rel_yaw: f32,
+        scale: f32,
+        anim_time: f32,
+    ) void {
+        var pivot_mats: [64]math.Mat4 = @splat(math.Mat4.identity);
+        if (gm.pivots.len > 0) {
+            const tmp_model = w3d.Model{ .arena = undefined, .pivots = gm.pivots };
+            tmp_model.computePivotMatrices(&pivot_mats, turret_rel_yaw, anim_time, 0);
+        }
+        var scale_mat = math.Mat4.identity;
+        scale_mat.cols[0][0] = scale;
+        scale_mat.cols[1][1] = scale;
+        scale_mat.cols[2][2] = scale;
+        const world_mat = math.Mat4.fromQuatTranslation(math.Quat.fromAxisAngle(math.Vec3.unit_z, yaw_rad), world_pos).mul(scale_mat);
+        for (gm.sub_meshes) |sm| {
+            var mat = world_mat;
+            if (sm.bone_index < pivot_mats.len and gm.pivots.len > 0) {
+                mat = world_mat.mul(pivot_mats[sm.bone_index]);
+            }
+            const mat_flat: *const [16]f32 = @ptrCast(&mat.cols);
+            metal3d_draw_shadow_mesh(self.renderer, sm.mesh_id, mat_flat);
+        }
+    }
+
     pub fn drawModel(
         self: *AssetCache,
         gm: *const GpuModel,
@@ -407,6 +440,7 @@ pub const AssetCache = struct {
         flash_blend: f32,
         anim_time: f32,
         recoil: f32,
+        alpha_mult: f32,
     ) void {
         var pivot_mats: [64]math.Mat4 = @splat(math.Mat4.identity);
         if (gm.pivots.len > 0) {
@@ -449,6 +483,7 @@ pub const AssetCache = struct {
                 flash_rgb[1],
                 flash_rgb[2],
                 flash_blend,
+                alpha_mult,
             );
         }
     }
