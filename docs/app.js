@@ -175,6 +175,29 @@
   });
   renderMapSchematic('desert');
 
+  // Stacks Realtime SSE live lobby indicator (gracefully hidden on static-only hosts like GitHub Pages)
+  const livePill = document.getElementById('live-status-pill');
+  const liveText = document.getElementById('live-status-text');
+  if (livePill && liveText && typeof EventSource !== 'undefined' && location.protocol.startsWith('http')) {
+    try {
+      const es = new EventSource('/api/stream/lobby');
+      es.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.data && typeof msg.data.onlinePlayers === 'number') {
+            const p = msg.data.onlinePlayers;
+            const r = Array.isArray(msg.data.rooms) ? msg.data.rooms.length : 0;
+            liveText.textContent = `Stacks Realtime Live: ${p} Online | ${r} Active ${r === 1 ? 'Room' : 'Rooms'}`;
+            livePill.hidden = false;
+          }
+        } catch (_) {}
+      };
+      es.onerror = () => {
+        es.close();
+      };
+    } catch (_) {}
+  }
+
   const copyBtn = document.getElementById('copy-install');
   if (copyBtn) {
     copyBtn.addEventListener('click', async () => {
