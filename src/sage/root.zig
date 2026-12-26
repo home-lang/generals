@@ -15,6 +15,11 @@ pub const ini = struct {
     pub const Registry = registry.Registry;
     pub const StringTable = csf.StringTable;
 };
+pub const map = struct {
+    pub const reader = @import("map/reader.zig");
+    pub const MapData = reader.MapData;
+    pub const parse = reader.parse;
+};
 
 test {
     _ = math;
@@ -24,4 +29,5 @@ test {
     _ = vfs.fs;
     _ = ini.csf;
     _ = ini.parser;
+    _ = map.reader;
 }

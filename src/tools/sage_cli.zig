@@ -253,6 +253,88 @@ fn validateIniAction(ctx: *cli.BaseCommand.ParseContext) !void {
     try out.flush();
 }
 
+fn dumpMapAction(ctx: *cli.BaseCommand.ParseContext) !void {
+    var out_buf: [8192]u8 = undefined;
+    var fw = std.Io.File.stdout().writerStreaming(g_io, &out_buf);
+    const out = &fw.interface;
+
+    const allocator = ctx.allocator;
+    var loaded_cfg = sage.config.load(allocator, g_io, g_home, g_environ);
+    defer loaded_cfg.deinit();
+
+    var data_dirs: [1][]const u8 = undefined;
+    var data_dir_slice: []const []const u8 = &.{};
+    if (ctx.getOption("data-dir")) |d| {
+        if (d.len > 0) {
+            data_dirs[0] = d;
+            data_dir_slice = data_dirs[0..1];
+        }
+    }
+
+    var vfs = sage.vfs.Vfs.init(allocator, g_io);
+    defer vfs.deinit();
+    try vfs.mountStandard(
+        .{ .data_dirs = data_dir_slice },
+        g_home,
+        g_env_data_dir,
+        if (loaded_cfg.config.data_dir.len > 0) loaded_cfg.config.data_dir else null,
+    );
+
+    if (ctx.getOption("map")) |mpath| {
+        const raw = try vfs.readBigSlice(mpath);
+        var m = try sage.map.parse(allocator, raw);
+        defer m.deinit();
+
+        try out.print("=== Map: {s} ===\n", .{mpath});
+        try out.print("Dimensions: {d}x{d} cells (border={d}, world={d:.0}x{d:.0})\n", .{
+            m.width, m.height, m.border_size, m.worldWidth(), m.worldHeight(),
+        });
+        try out.print("Chunks: {d} | Objects: {d} | Players: {d} | TexClasses: {d} | WaterPolys: {d}\n", .{
+            m.chunk_count, m.objects.len, m.start_count, m.texture_classes.len, m.water_polygons.len,
+        });
+        for (m.start_positions, 0..) |maybe_pos, idx| {
+            if (maybe_pos) |p| {
+                try out.print("  Player_{d}_Start: ({d:.1}, {d:.1}, z={d:.1})\n", .{ idx + 1, p.x, p.y, m.sampleHeight(p.x, p.y) });
+            }
+        }
+        try out.print("Texture classes ({d}):\n", .{m.texture_classes.len});
+        for (m.texture_classes[0..@min(m.texture_classes.len, 12)]) |tc| {
+            try out.print("  {s} (first={d}, count={d})\n", .{ tc.name, tc.first_tile, tc.num_tiles });
+        }
+        try out.flush();
+        return;
+    }
+
+    // Validate ALL .map files across the mounted VFS!
+    const maps = try vfs.listMatching(allocator, "", ".map");
+    defer allocator.free(maps);
+    var ok_count: usize = 0;
+    var fail_count: usize = 0;
+    var total_objects: usize = 0;
+    for (maps) |mp| {
+        const raw = vfs.readBigSlice(mp) catch {
+            fail_count += 1;
+            continue;
+        };
+        var m = sage.map.parse(allocator, raw) catch {
+            fail_count += 1;
+            continue;
+        };
+        defer m.deinit();
+        if (m.width > 0 and m.height > 0) {
+            ok_count += 1;
+            total_objects += m.objects.len;
+        } else {
+            fail_count += 1;
+        }
+    }
+    try out.print("=== SAGE Map Corpus Sweep ===\n", .{});
+    try out.print("Maps parsed: {d}/{d} OK ({d} failed), total placed objects={d}\n", .{
+        ok_count, maps.len, fail_count, total_objects,
+    });
+    try out.flush();
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const allocator = init.gpa;
     g_io = init.io;
@@ -289,6 +371,12 @@ pub fn main(init: std.process.Init) !u8 {
     _ = try validate_ini_cmd.addOption(cli.Option.init("data-dir", "data-dir", "Path to folder containing Zero Hour .big archives", .string));
     _ = validate_ini_cmd.setAction(validateIniAction);
     _ = try root.addCommand(validate_ini_cmd);
+
+    const dump_map_cmd = try cli.BaseCommand.init(allocator, "dump-map", "Parse one .map file (pass --map <path>) or sweep ALL .map files from mounted .big archives");
+    _ = try dump_map_cmd.addOption(cli.Option.init("map", "map", "VFS path to a single .map file (omit to validate all maps)", .string));
+    _ = try dump_map_cmd.addOption(cli.Option.init("data-dir", "data-dir", "Path to folder containing Zero Hour .big archives", .string));
+    _ = dump_map_cmd.setAction(dumpMapAction);
+    _ = try root.addCommand(dump_map_cmd);
 
     _ = root.setAction(statusAction);
 
