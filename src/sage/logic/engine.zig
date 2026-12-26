@@ -134,6 +134,31 @@ pub const GeneralKind = enum(u8) {
     }
 };
 
+pub const BattlePlanKind = enum(u8) {
+    none = 0,
+    bombardment = 1,
+    hold_the_line = 2,
+    search_and_destroy = 3,
+
+    pub fn displayName(self: BattlePlanKind) []const u8 {
+        return switch (self) {
+            .none => "NONE",
+            .bombardment => "BOMBARDMENT (+20% DMG)",
+            .hold_the_line => "HOLD THE LINE (+ARMOR/HEAL)",
+            .search_and_destroy => "SEARCH & DESTROY (+20% RNG)",
+        };
+    }
+
+    pub fn next(self: BattlePlanKind) BattlePlanKind {
+        return switch (self) {
+            .none => .bombardment,
+            .bombardment => .hold_the_line,
+            .hold_the_line => .search_and_destroy,
+            .search_and_destroy => .bombardment,
+        };
+    }
+};
+
 pub const OrderKind = enum(u8) {
     idle,
     move,
@@ -199,9 +224,14 @@ pub const Object = struct {
     train_frames_left: u32 = 0,
     train_frames_total: u32 = 0,
     rally_pos: math.Vec2 = .{},
-    // Containment (GarrisonContain up to 6 infantry firing out of civilian buildings!)
+    // Containment (GarrisonContain up to 6 infantry firing out of civilian buildings,
+    // AND OpenContain combat transports: Humvee / BattleBus / Helix / Overlord fireports!)
     garrison_count: u8 = 0,
     garrison_tpl: ?*const ini_mod.ThingTemplate = null,
+    is_battle_bus_bunker: bool = false,
+    // Point Defense Laser (Paladin / Avenger) & EMP Disable timer
+    pdl_cooldown_frames: u32 = 0,
+    emp_disabled_frames: u32 = 0,
     // Stealth & Detection (Zero Hour Stealth General Kassad, Stealth Fighters, Comanches, Snipers)
     cloaked: bool = false,
     stealth_reveal_frames: u32 = 0,
@@ -263,6 +293,9 @@ pub const PlayerState = struct {
     repair_cooldown_frames: u32 = 0,
     power_cooldown_frames: u32 = 0,
     superweapon_frames: u32 = 0,
+    battle_plan: BattlePlanKind = .none,
+    last_eva_attack_frame: u32 = 0,
+    last_eva_power_frame: u32 = 0,
     // Authentic GLA Global Tunnel Network shared underground garrison pool (up to 8 units!)
     tunnel_cargo: [8]?*const ini_mod.ThingTemplate = @splat(null),
     tunnel_cargo_len: u8 = 0,
@@ -295,6 +328,8 @@ pub const CommandKind = enum(u8) {
     garrison_building,
     unload_garrison,
     capture_building,
+    set_battle_plan,
+    train_hero,
     spy_satellite,
     emergency_repair,
     generals_power,
@@ -393,6 +428,8 @@ pub const GameLogic = struct {
     /// Player 0 Fog of War grid (0=shroud, 1=explored/fogged, 2=visible now)
     fog_grid: [FOG_GRID_SIZE * FOG_GRID_SIZE]u8 = @splat(0),
     fog_enabled: bool = true,
+    /// SuperHackers Patch 1.04p gameplay fixes toggle (set false via --retail-104)
+    patch_104p_enabled: bool = true,
     last_alert_pos: ?math.Vec2 = null,
     winner_team: ?u8 = null,
 
@@ -498,8 +535,36 @@ pub const GameLogic = struct {
             std.mem.indexOf(u8, tpl.name, "TechBuilding") != null;
     }
 
+    /// True for OpenContain combat transports (Humvee, BattleBus, Helix, Overlord Bunker).
+    pub fn isCombatTransport(tpl: *const ini_mod.ThingTemplate) bool {
+        if (!tpl.is_vehicle and !tpl.is_aircraft) return false;
+        return std.mem.indexOf(u8, tpl.name, "Humvee") != null or
+            std.mem.indexOf(u8, tpl.name, "BattleBus") != null or
+            std.mem.indexOf(u8, tpl.name, "Helix") != null or
+            std.mem.indexOf(u8, tpl.name, "Overlord") != null;
+    }
+
+    pub fn hasPointDefenseLaser(tpl: *const ini_mod.ThingTemplate) bool {
+        return std.mem.indexOf(u8, tpl.name, "Paladin") != null or
+            std.mem.indexOf(u8, tpl.name, "Avenger") != null;
+    }
+
+    pub fn heroTemplateForFaction(f: FactionKind) []const u8 {
+        return switch (f) {
+            .usa => "AmericaInfantryColonelBurton",
+            .china => "ChinaInfantryBlackLotus",
+            .gla => "GLAInfantryJarmenKell",
+        };
+    }
+
     pub fn isStealthCapable(self: *const GameLogic, o: *const Object) bool {
         if (o.template.is_stealth) return true;
+        if (std.mem.indexOf(u8, o.template.name, "ColonelBurton") != null or
+            std.mem.indexOf(u8, o.template.name, "BlackLotus") != null or
+            std.mem.indexOf(u8, o.template.name, "JarmenKell") != null)
+        {
+            return true;
+        }
         if (o.owner < MAX_PLAYERS and self.players[o.owner].general == .gla_stealth) {
             return !o.template.is_command_center;
         }
@@ -849,6 +914,14 @@ pub const GameLogic = struct {
                     unit.path_idx = 0;
                     return;
                 }
+                // Authentic Zero Hour OpenContain combat transports (Humvee / BattleBus / Helix / Overlord)!
+                if (unit.template.is_infantry and isCombatTransport(bld.template) and bld.owner == cmd.slot and bld.garrison_count < 5) {
+                    unit.order = .garrison_target;
+                    unit.target_id = bld.id;
+                    unit.path = self.pathfinder.findPath(.{ .x = unit.pos.x, .y = unit.pos.y }, .{ .x = bld.pos.x, .y = bld.pos.y }, false);
+                    unit.path_idx = 0;
+                    return;
+                }
                 if (!unit.template.is_infantry or !bld.template.is_garrisonable or bld.garrison_count >= 6) return;
                 if (bld.owner != NEUTRAL_SLOT and bld.owner != cmd.slot) return;
                 unit.order = .garrison_target;
@@ -878,11 +951,40 @@ pub const GameLogic = struct {
                 const cnt = bld.garrison_count;
                 bld.garrison_count = 0;
                 bld.garrison_tpl = null;
-                bld.owner = NEUTRAL_SLOT;
+                // Civilian buildings return to NEUTRAL_SLOT; Combat Transports (Humvee/Helix/BattleBus/Overlord, SuperHackers #3825) stay owned!
+                if (bld.template.is_structure and !isCombatTransport(bld.template)) {
+                    bld.owner = NEUTRAL_SLOT;
+                }
                 for (0..cnt) |gi| {
                     const ang = (@as(f32, @floatFromInt(gi)) / @as(f32, @floatFromInt(cnt))) * std.math.tau;
                     const r = bld.template.geometry_major_radius + 18.0;
                     _ = self.spawnObject(cmd.slot, tpl, bld.pos.x + @cos(ang) * r, bld.pos.y + @sin(ang) * r, ang) catch {};
+                }
+            },
+            .set_battle_plan => {
+                // Authentic USA Strategy Center Battle Plan (Bombardment / Hold the Line / Search & Destroy)
+                self.players[cmd.slot].battle_plan = self.players[cmd.slot].battle_plan.next();
+            },
+            .train_hero => {
+                // Authentic Zero Hour Faction Hero Unit (Colonel Burton / Black Lotus / Jarmen Kell — max 1 alive!)
+                const hero_name = heroTemplateForFaction(self.players[cmd.slot].faction);
+                for (self.objects.items) |o| {
+                    if (o.alive and o.owner == cmd.slot and std.mem.eql(u8, o.template.name, hero_name)) return;
+                }
+                if (self.players[cmd.slot].cash < 1500) return;
+                const htpl = self.resolveGeneralTemplate(self.players[cmd.slot].general, hero_name, "Infantry") orelse return;
+                for (self.objects.items) |*o| {
+                    if (!o.alive or o.owner != cmd.slot or !o.template.is_structure) continue;
+                    if (std.mem.indexOf(u8, o.template.name, "Barracks") != null or o.template.is_command_center) {
+                        self.players[cmd.slot].cash -= 1500;
+                        const sx = o.pos.x + @cos(o.yaw) * (o.template.geometry_major_radius + 24.0);
+                        const sy = o.pos.y + @sin(o.yaw) * (o.template.geometry_major_radius + 24.0);
+                        if (self.spawnObject(cmd.slot, htpl, sx, sy, o.yaw)) |hero| {
+                            hero.veterancy = 1;
+                            if (cmd.slot == 0) self.emitAudio("Eva_UnitReady", hero.pos);
+                        } else |_| {}
+                        break;
+                    }
                 }
             },
             .capture_building => {
@@ -1062,7 +1164,45 @@ pub const GameLogic = struct {
             obj.prev_yaw = obj.yaw;
 
             if (obj.weapon_cooldown_frames > 0) obj.weapon_cooldown_frames -= 1;
+            if (obj.pdl_cooldown_frames > 0) obj.pdl_cooldown_frames -= 1;
             if (obj.recoil_frames > 0) obj.recoil_frames -= 1;
+            // EMP Disable stun: pauses movement, production, and combat while stunned!
+            if (obj.emp_disabled_frames > 0) {
+                obj.emp_disabled_frames -= 1;
+                if (obj.emp_disabled_frames % 12 == 0) {
+                    obj.flash_end_frame = self.logic_frame + 5;
+                    obj.flash_rgb = .{ 0.22, 0.85, 1.0 };
+                }
+                continue;
+            }
+            // Hold the Line Battle Plan passive armor repair!
+            if (obj.owner < MAX_PLAYERS and self.players[obj.owner].battle_plan == .hold_the_line and obj.hp < obj.max_hp and self.logic_frame % 30 == 0) {
+                obj.hp = @min(obj.max_hp, obj.hp + obj.max_hp * 0.015);
+            }
+            // Authentic Point Defense Laser (Paladin Tank / Avenger) — SuperHackers PR #3820 safe!
+            if (obj.owner < MAX_PLAYERS and obj.pdl_cooldown_frames == 0 and hasPointDefenseLaser(obj.template)) {
+                const my_team = self.players[obj.owner].team;
+                var pi_pdl: usize = 0;
+                while (pi_pdl < self.projectiles.items.len) : (pi_pdl += 1) {
+                    const proj = self.projectiles.items[pi_pdl];
+                    if (proj.frames_left == 0 or proj.owner >= MAX_PLAYERS) continue;
+                    if (self.players[proj.owner].team == my_team) continue;
+                    const pdx = proj.pos.x - obj.pos.x;
+                    const pdy = proj.pos.y - obj.pos.y;
+                    if (pdx * pdx + pdy * pdy <= 135.0 * 135.0) {
+                        self.fx_events.append(self.allocator, .{
+                            .kind = .laser,
+                            .pos = .{ .x = obj.pos.x, .y = obj.pos.y, .z = obj.pos.z + 12.0 },
+                            .pos2 = proj.pos,
+                            .color = .{ 0.30, 0.96, 1.0, 0.98 },
+                            .frames_left = 6,
+                        }) catch {};
+                        _ = self.projectiles.swapRemove(pi_pdl);
+                        obj.pdl_cooldown_frames = 45;
+                        break;
+                    }
+                }
+            }
             if (obj.reload_frames > 0) {
                 obj.reload_frames -= 1;
                 if (obj.reload_frames == 0 and obj.template.weapon_primary.len > 0) {
@@ -1143,7 +1283,8 @@ pub const GameLogic = struct {
                         if (!other.template.is_detector and !other.template.is_command_center) continue;
                         const ddx = other.pos.x - obj.pos.x;
                         const ddy = other.pos.y - obj.pos.y;
-                        if (ddx * ddx + ddy * ddy <= 240.0 * 240.0) {
+                        const det_rad: f32 = if (self.players[other.owner].battle_plan == .search_and_destroy) 325.0 else 240.0;
+                        if (ddx * ddx + ddy * ddy <= det_rad * det_rad) {
                             detected = true;
                             break;
                         }
@@ -1178,6 +1319,11 @@ pub const GameLogic = struct {
                             const p = &self.players[obj.owner];
                             p.tunnel_cargo[p.tunnel_cargo_len] = obj.template;
                             p.tunnel_cargo_len += 1;
+                            obj.alive = false;
+                            continue;
+                        } else if (obj.template.is_infantry and isCombatTransport(bld.template) and bld.owner == obj.owner and bld.garrison_count < 5) {
+                            bld.garrison_count += 1;
+                            bld.garrison_tpl = obj.template;
                             obj.alive = false;
                             continue;
                         } else if (obj.template.is_infantry and bld.garrison_count < 6 and (bld.owner == NEUTRAL_SLOT or bld.owner == obj.owner)) {
@@ -1233,6 +1379,7 @@ pub const GameLogic = struct {
                     obj.build_progress = 1.0;
                     obj.hp = obj.max_hp;
                     self.recomputePower();
+                    if (obj.owner == 0) self.emitAudio("Eva_BuildingComplete", obj.pos);
                 }
                 continue;
             }
@@ -1268,6 +1415,7 @@ pub const GameLogic = struct {
                             spawned.target_pos = rally;
                             spawned.path = self.pathfinder.findPath(.{ .x = spawned.pos.x, .y = spawned.pos.y }, rally, spawned.template.is_aircraft);
                             spawned.path_idx = 0;
+                            if (owner == 0) self.emitAudio("Eva_UnitReady", spawned.pos);
                         } else |_| {}
                     }
                 }
@@ -1279,8 +1427,8 @@ pub const GameLogic = struct {
                 continue;
             }
 
-            // Unit locomotor movement along tightened A* path
-            if (!obj.template.is_structure) {
+            // Unit locomotor movement along tightened A* path (Battle Bus Bunkers are stationary!)
+            if (!obj.template.is_structure and !obj.is_battle_bus_bunker) {
                 self.stepMovement(idx);
             }
 
@@ -1403,6 +1551,12 @@ pub const GameLogic = struct {
         }
 
         const wp = obj.path.points[obj.path_idx];
+        // SuperHackers dynamic ally/building repath check when next cell becomes blocked!
+        if (!obj.template.is_aircraft and self.logic_frame % 20 == 0 and !self.pathfinder.isWorldPassable(wp.x, wp.y, false)) {
+            obj.path = self.pathfinder.findPath(.{ .x = obj.pos.x, .y = obj.pos.y }, obj.target_pos, false);
+            obj.path_idx = 0;
+            return;
+        }
         const dx = wp.x - obj.pos.x;
         const dy = wp.y - obj.pos.y;
         const dist = @sqrt(dx * dx + dy * dy);
@@ -1422,6 +1576,20 @@ pub const GameLogic = struct {
         obj.pos.x += (dx / dist) * step_dist;
         obj.pos.y += (dy / dist) * step_dist;
         obj.pos.z = self.map.sampleHeight(obj.pos.x, obj.pos.y) + (if (obj.template.is_aircraft) @as(f32, 42.0) else @as(f32, 0.0));
+
+        // Authentic Zero Hour Heavy Vehicle Infantry Crushing (tracked tanks crush enemy infantry on contact!)
+        if (obj.owner < MAX_PLAYERS and obj.template.is_vehicle and !obj.template.is_aircraft and obj.max_hp >= 350.0) {
+            const my_team = self.players[obj.owner].team;
+            for (self.objects.items) |*inf| {
+                if (!inf.alive or !inf.template.is_infantry or inf.owner >= MAX_PLAYERS) continue;
+                if (self.players[inf.owner].team == my_team) continue;
+                const cdx = inf.pos.x - obj.pos.x;
+                const cdy = inf.pos.y - obj.pos.y;
+                if (cdx * cdx + cdy * cdy <= 16.0 * 16.0) {
+                    self.applyDamage(obj.owner, inf, inf.max_hp * 2.5, "CRUSH", obj.pos);
+                }
+            }
+        }
 
         // Unit-vs-unit soft separation so friendly squads spread into clean combat lines instead of overlapping
         if (!obj.template.is_aircraft) {
@@ -1535,7 +1703,8 @@ pub const GameLogic = struct {
             return;
         const wpn = self.reg.getWeapon(wpn_name) orelse return;
         const garrison_bonus: f32 = if (obj.garrison_count > 0) 1.35 else 1.0;
-        const range = @max(75.0, wpn.attack_range) * garrison_bonus;
+        const plan_range_bonus: f32 = if (self.players[obj.owner].battle_plan == .search_and_destroy) 1.20 else 1.0;
+        const range = @max(75.0, wpn.attack_range) * garrison_bonus * plan_range_bonus;
         const range_sq = range * range;
         const team = self.players[obj.owner].team;
 
@@ -1570,8 +1739,8 @@ pub const GameLogic = struct {
         }
 
         const ti = target_idx orelse {
-            // Patch 1.04p tweak: auto-reload clips when idle!
-            if (wpn.clip_size > 0 and obj.clip_remaining < wpn.clip_size and obj.reload_frames == 0) {
+            // Patch 1.04p tweak: auto-reload clips when idle (respects --retail-104 toggle!)
+            if (self.patch_104p_enabled and wpn.clip_size > 0 and obj.clip_remaining < wpn.clip_size and obj.reload_frames == 0) {
                 obj.reload_frames = @max(15, wpn.clip_reload_ms / 33);
             }
             return;
@@ -1626,17 +1795,33 @@ pub const GameLogic = struct {
             }
         }
 
-        // Veterancy, GLA Salvage, Garrison fireports, & Zero Hour Sub-General weapon doctrines!
+        // Veterancy, GLA Salvage, Garrison/OpenContain fireports, Battle Plans, & Sub-General weapon doctrines!
         const gen = self.players[obj.owner].general;
-        const garrison_mult: f32 = if (obj.garrison_count > 0) @as(f32, @floatFromInt(obj.garrison_count)) * 0.75 else 1.0;
+        const garrison_mult: f32 = if (obj.garrison_count > 0)
+            (if (obj.template.is_structure) @as(f32, @floatFromInt(obj.garrison_count)) * 0.75 else 1.0 + @as(f32, @floatFromInt(obj.garrison_count)) * 0.45)
+        else
+            1.0;
+        const plan_dmg_mult: f32 = if (self.players[obj.owner].battle_plan == .bombardment) 1.20 else 1.0;
         const gen_dmg_mult: f32 = switch (gen) {
             .usa_laser => 1.10,
             .china_nuke => if (obj.template.is_vehicle) 1.15 else 1.0,
             .gla_toxin => 1.18,
             else => 1.0,
         };
-        const vet_mult: f32 = (1.0 + @as(f32, @floatFromInt(obj.veterancy)) * 0.15 + @as(f32, @floatFromInt(obj.salvage_level)) * 0.15) * garrison_mult * gen_dmg_mult;
-        const dmg = @max(4.0, wpn.primary_damage) * vet_mult;
+        const vet_mult: f32 = (1.0 + @as(f32, @floatFromInt(obj.veterancy)) * 0.15 + @as(f32, @floatFromInt(obj.salvage_level)) * 0.15) * garrison_mult * gen_dmg_mult * plan_dmg_mult;
+        var dmg = @max(4.0, wpn.primary_damage) * vet_mult;
+        // Hero specials: Jarmen Kell snipes enemy tank pilots; Black Lotus steals enemy supply cash!
+        if (std.mem.indexOf(u8, obj.template.name, "JarmenKell") != null and victim.template.is_vehicle and victim.hp < victim.max_hp * 0.45) {
+            victim.owner = NEUTRAL_SLOT;
+            victim.order = .idle;
+            victim.path.count = 0;
+            victim.flash_end_frame = self.logic_frame + 16;
+            victim.flash_rgb = .{ 1.0, 0.85, 0.20 };
+            return;
+        } else if (std.mem.indexOf(u8, obj.template.name, "BlackLotus") != null and victim.template.is_structure and std.mem.indexOf(u8, victim.template.name, "Supply") != null) {
+            self.players[obj.owner].cash += 250;
+            dmg *= 1.5;
+        }
         const eff_damage_type: []const u8 = switch (gen) {
             .usa_laser => if (obj.template.is_vehicle or obj.template.is_structure) "LASER" else wpn.damage_type,
             .gla_toxin => "POISON",
@@ -1704,15 +1889,38 @@ pub const GameLogic = struct {
             if (atk_dir.dot(fwd) < -0.35 * atk_dir.len()) mult *= 1.25;
         }
 
+        // Hold the Line Battle Plan armor bonus (-15% incoming damage!)
+        if (victim.owner < MAX_PLAYERS and self.players[victim.owner].battle_plan == .hold_the_line) {
+            mult *= 0.85;
+        }
+        // EMP weapon stun on vehicles & structures
+        if (std.ascii.eqlIgnoreCase(damage_type, "EMP") and (victim.template.is_vehicle or victim.template.is_structure)) {
+            victim.emp_disabled_frames = 90;
+        }
+
         victim.hp -= raw_dmg * mult;
         // SuperHackers PR #3800: flash duration strictly in LogicFrame units (6 frames = 0.2s)
         victim.flash_end_frame = self.logic_frame + 6;
         victim.flash_rgb = .{ 1.0, 0.45, 0.25 };
         if (victim.owner == 0) {
             self.last_alert_pos = .{ .x = victim.pos.x, .y = victim.pos.y };
+            if (victim.template.is_structure and self.logic_frame >= self.players[0].last_eva_attack_frame + 300) {
+                self.players[0].last_eva_attack_frame = self.logic_frame;
+                self.emitAudio("Eva_BaseUnderAttack", victim.pos);
+            }
         }
 
         if (victim.hp <= 0) {
+            // Authentic Zero Hour GLA Battle Bus Bunker Conversion!
+            if (std.mem.indexOf(u8, victim.template.name, "BattleBus") != null and !victim.is_battle_bus_bunker and victim.garrison_count > 0) {
+                victim.is_battle_bus_bunker = true;
+                victim.hp = victim.max_hp * 0.75;
+                victim.order = .hold_position;
+                victim.path.count = 0;
+                victim.flash_end_frame = self.logic_frame + 12;
+                victim.flash_rgb = .{ 0.96, 0.72, 0.22 };
+                return;
+            }
             // Authentic GLA Hole mechanic: destroyed GLA structures collapse into a rebuildable hole!
             if (victim.template.is_structure and !victim.is_gla_hole and victim.owner < MAX_PLAYERS and self.players[victim.owner].faction == .gla) {
                 victim.is_gla_hole = true;
@@ -1793,30 +2001,87 @@ pub const GameLogic = struct {
         }
         ai.ai_timer_frames = 45; // Re-evaluate every 1.5s
 
+        // AI activates a USA Strategy Center Battle Plan if playing USA
+        if (ai.faction == .usa and ai.battle_plan == .none) {
+            ai.battle_plan = .bombardment;
+        }
+
         const r = rosterForFaction(ai.faction);
         var wf_id: u32 = 0;
         var bk_id: u32 = 0;
+        var has_wf = false;
+        var has_bk = false;
+        var hq_pos: ?math.Vec2 = null;
         var idle_combat: usize = 0;
+        var idle_inf_id: u32 = 0;
+        var enemy_tanks: usize = 0;
+        var enemy_inf: usize = 0;
         for (self.objects.items) |o| {
-            if (!o.alive or o.owner != slot) continue;
-            if (o.template.is_structure) {
-                if (std.mem.indexOf(u8, o.template.name, "WarFactory") != null or std.mem.indexOf(u8, o.template.name, "ArmsDealer") != null) {
-                    if (o.train_queue_len == 0) wf_id = o.id;
-                } else if (std.mem.indexOf(u8, o.template.name, "Barracks") != null) {
-                    if (o.train_queue_len == 0) bk_id = o.id;
+            if (!o.alive) continue;
+            if (o.owner == slot) {
+                if (o.template.is_structure) {
+                    if (o.template.is_command_center) hq_pos = .{ .x = o.pos.x, .y = o.pos.y };
+                    if (std.mem.indexOf(u8, o.template.name, "WarFactory") != null or std.mem.indexOf(u8, o.template.name, "ArmsDealer") != null) {
+                        has_wf = true;
+                        if (o.train_queue_len == 0) wf_id = o.id;
+                    } else if (std.mem.indexOf(u8, o.template.name, "Barracks") != null) {
+                        has_bk = true;
+                        if (o.train_queue_len == 0) bk_id = o.id;
+                    }
+                } else if (!o.template.is_dozer and !o.template.is_harvester and o.order == .idle) {
+                    idle_combat += 1;
+                    if (o.template.is_infantry and idle_inf_id == 0) idle_inf_id = o.id;
                 }
-            } else if (!o.template.is_dozer and !o.template.is_harvester and o.order == .idle) {
-                idle_combat += 1;
+            } else if (o.owner < MAX_PLAYERS and self.players[o.owner].team != ai.team) {
+                if (o.template.is_vehicle) enemy_tanks += 1 else if (o.template.is_infantry) enemy_inf += 1;
             }
         }
 
+        // AI rebuilds lost Power / Barracks / WarFactory near HQ!
+        if (hq_pos) |hp| {
+            if (ai.isLowPower() and ai.cash >= 800) {
+                self.pushCommand(.{ .slot = slot, .kind = .build_structure, .pos = .{ .x = hp.x - 90, .y = hp.y - 90 }, .template_name = r.power });
+            } else if (!has_bk and ai.cash >= 600) {
+                self.pushCommand(.{ .slot = slot, .kind = .build_structure, .pos = .{ .x = hp.x + 100, .y = hp.y + 80 }, .template_name = r.barracks });
+            } else if (!has_wf and ai.cash >= 2000) {
+                self.pushCommand(.{ .slot = slot, .kind = .build_structure, .pos = .{ .x = hp.x + 110, .y = hp.y - 95 }, .template_name = r.war_factory });
+            }
+        }
+
+        // AI captures nearby neutral Tech Oil Derricks with idle infantry!
+        if (idle_inf_id != 0) {
+            for (self.objects.items) |o| {
+                if (o.alive and o.owner == NEUTRAL_SLOT and isCapturableTech(o.template)) {
+                    self.pushCommand(.{ .slot = slot, .kind = .capture_building, .unit_id = idle_inf_id, .target_id = o.id });
+                    break;
+                }
+            }
+        }
+
+        // Counter-unit production: favor AT infantry vs enemy tanks, light anti-infantry vs enemy infantry
         if (wf_id != 0 and ai.cash >= 900) {
-            const pick = if ((self.logic_frame / 45) % 3 == 0) r.vehicle_heavy else if ((self.logic_frame / 45) % 2 == 0) r.vehicle_mbt else r.vehicle_light;
+            const pick = if (enemy_inf > enemy_tanks + 2)
+                r.vehicle_light
+            else if ((self.logic_frame / 45) % 3 == 0)
+                r.vehicle_heavy
+            else
+                r.vehicle_mbt;
             self.pushCommand(.{ .slot = slot, .kind = .train_unit, .unit_id = wf_id, .template_name = pick });
         }
         if (bk_id != 0 and ai.cash >= 400) {
-            const pick = if ((self.logic_frame / 45) % 2 == 0) r.infantry_at else r.infantry_basic;
+            const pick = if (enemy_tanks >= enemy_inf) r.infantry_at else r.infantry_basic;
             self.pushCommand(.{ .slot = slot, .kind = .train_unit, .unit_id = bk_id, .template_name = pick });
+        }
+
+        // AI deploys Generals Superweapon on enemy structures when charged (after 60s)!
+        if (self.logic_frame > 30 * 60 and ai.power_cooldown_frames == 0) {
+            for (self.objects.items) |o| {
+                if (!o.alive or o.owner >= MAX_PLAYERS) continue;
+                if (self.players[o.owner].team != ai.team and o.template.is_structure) {
+                    self.pushCommand(.{ .slot = slot, .kind = .generals_power, .pos = .{ .x = o.pos.x, .y = o.pos.y } });
+                    break;
+                }
+            }
         }
 
         // Launch attack wave toward enemy HQ when enough units are staged
