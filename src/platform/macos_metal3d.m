@@ -603,6 +603,7 @@ void metal3d_flush_fx3d(Metal3DRenderer *r) {
     [g_curEncoder setVertexBuffer:g_fx3dBufs[g_frameRing] offset:0 atIndex:0];
     [g_curEncoder setVertexBytes:g_frameViewProj length:sizeof(float) * 16 atIndex:1];
     [g_curEncoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:g_fx3dCount];
+    g_fx3dCount = 0;
 }
 
 void metal3d_push_hud_rect(float x, float y, float w, float h, float r, float g, float b, float a) {
@@ -614,6 +615,16 @@ void metal3d_push_hud_rect(float x, float y, float w, float h, float r, float g,
     MetalHud2DVertex v3 = { {x + w, y + h}, {1, 1}, {r, g, b, a} };
     buf[g_hud2dCount++] = v0; buf[g_hud2dCount++] = v1; buf[g_hud2dCount++] = v2;
     buf[g_hud2dCount++] = v1; buf[g_hud2dCount++] = v3; buf[g_hud2dCount++] = v2;
+}
+
+void metal3d_reset_mesh_pool_from(uint32_t keep_count) {
+    if (keep_count < 1) keep_count = 1;
+    for (uint32_t i = keep_count; i < g_nextMeshId; i++) {
+        g_meshes[i].vbuf = nil;
+        g_meshes[i].ibuf = nil;
+        g_meshes[i].index_count = 0;
+    }
+    if (keep_count < g_nextMeshId) g_nextMeshId = keep_count;
 }
 
 void metal3d_flush_hud(Metal3DRenderer *r) {
@@ -630,6 +641,49 @@ void metal3d_flush_hud(Metal3DRenderer *r) {
     [g_curEncoder setFragmentTexture:g_textures[0] atIndex:0];
     [g_curEncoder setFragmentSamplerState:samp atIndex:0];
     [g_curEncoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:g_hud2dCount];
+    g_hud2dCount = 0;
+}
+
+/// Immediately draws a textured 2D HUD quad (for HD MappedImage cameos & live terrain radar minimap!)
+void metal3d_draw_hud_textured(Metal3DRenderer *r, uint32_t tex_id,
+                               float x, float y, float w, float h,
+                               float u0, float v0, float u1, float v1,
+                               float cr, float cg, float cb, float ca) {
+    if (!r || !r->in_frame || !g_curEncoder) return;
+    // Flush any queued solid HUD quads underneath first so layering order is preserved
+    metal3d_flush_hud(r);
+
+    id<MTLRenderPipelineState> pipe = (__bridge id<MTLRenderPipelineState>)r->pipeline_hud2d;
+    id<MTLDepthStencilState> ds = (__bridge id<MTLDepthStencilState>)r->depth_state_readonly;
+    id<MTLSamplerState> samp = (__bridge id<MTLSamplerState>)r->sampler_clamp;
+    id<MTLTexture> tex = (tex_id < g_nextTexId && g_textures[tex_id]) ? g_textures[tex_id] : g_textures[0];
+    float vp[2] = { r->logical_w, r->logical_h };
+
+    MetalHud2DVertex verts[6] = {
+        { {x, y},         {u0, v0}, {cr, cg, cb, ca} },
+        { {x + w, y},     {u1, v0}, {cr, cg, cb, ca} },
+        { {x, y + h},     {u0, v1}, {cr, cg, cb, ca} },
+        { {x + w, y},     {u1, v0}, {cr, cg, cb, ca} },
+        { {x + w, y + h}, {u1, v1}, {cr, cg, cb, ca} },
+        { {x, y + h},     {u0, v1}, {cr, cg, cb, ca} },
+    };
+
+    [g_curEncoder setRenderPipelineState:pipe];
+    [g_curEncoder setDepthStencilState:ds];
+    [g_curEncoder setVertexBytes:verts length:sizeof(verts) atIndex:0];
+    [g_curEncoder setVertexBytes:vp length:sizeof(vp) atIndex:1];
+    [g_curEncoder setFragmentTexture:tex atIndex:0];
+    [g_curEncoder setFragmentSamplerState:samp atIndex:0];
+    [g_curEncoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+}
+
+void metal3d_update_rgba_texture(Metal3DRenderer *r, uint32_t tex_id,
+                                 uint32_t width, uint32_t height, const uint8_t *rgba) {
+    if (!r || !rgba || tex_id == 0 || tex_id >= g_nextTexId || !g_textures[tex_id]) return;
+    [g_textures[tex_id] replaceRegion:MTLRegionMake2D(0, 0, width, height)
+                          mipmapLevel:0
+                            withBytes:rgba
+                          bytesPerRow:width * 4];
 }
 
 void metal3d_end_frame(Metal3DRenderer *r) {

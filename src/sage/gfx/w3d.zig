@@ -81,15 +81,28 @@ pub const Model = struct {
     }
 
     /// Computes world-space bone transform for each pivot index (up to `out_mats.len`).
-    pub fn computePivotMatrices(self: *const Model, out_mats: []math.Mat4, turret_yaw: f32) void {
+    /// Animates turret rotation, spinning aircraft rotors/radar dishes, and barrel fire recoil!
+    pub fn computePivotMatrices(self: *const Model, out_mats: []math.Mat4, turret_yaw: f32, anim_time: f32, recoil: f32) void {
         const count = @min(self.pivots.len, out_mats.len);
         for (0..count) |i| {
             const p = self.pivots[i];
             var rot = p.rotation;
+            var trans = p.translation;
             if (turret_yaw != 0 and containsIgnoreCase(p.name, "turret")) {
                 rot = rot.mul(math.Quat.fromAxisAngle(math.Vec3.unit_z, turret_yaw));
             }
-            const local = math.Mat4.fromQuatTranslation(rot, p.translation);
+            if (anim_time != 0 and (containsIgnoreCase(p.name, "rotor") or
+                containsIgnoreCase(p.name, "prop") or
+                containsIgnoreCase(p.name, "blade") or
+                containsIgnoreCase(p.name, "radar")))
+            {
+                const speed: f32 = if (containsIgnoreCase(p.name, "radar")) 2.2 else 18.0;
+                rot = rot.mul(math.Quat.fromAxisAngle(math.Vec3.unit_z, anim_time * speed));
+            }
+            if (recoil > 0.001 and (containsIgnoreCase(p.name, "barrel") or containsIgnoreCase(p.name, "gun"))) {
+                trans.x -= recoil * 2.5;
+            }
+            const local = math.Mat4.fromQuatTranslation(rot, trans);
             if (p.parent_idx >= 0 and @as(usize, @intCast(p.parent_idx)) < i) {
                 out_mats[i] = out_mats[@intCast(p.parent_idx)].mul(local);
             } else {

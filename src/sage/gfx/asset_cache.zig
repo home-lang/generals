@@ -83,7 +83,24 @@ pub extern "c" fn metal3d_push_fx3d_tri(
     r: f32, g: f32, b: f32, a: f32,
 ) void;
 pub extern "c" fn metal3d_push_hud_rect(x: f32, y: f32, w: f32, h: f32, r: f32, g: f32, b: f32, a: f32) void;
+pub extern "c" fn metal3d_flush_hud(r: *Metal3DRenderer) void;
+pub extern "c" fn metal3d_draw_hud_textured(
+    r: *Metal3DRenderer,
+    tex_id: u32,
+    x: f32, y: f32, w: f32, h: f32,
+    u0: f32, v0: f32, u1: f32, v1: f32,
+    cr: f32, cg: f32, cb: f32, ca: f32,
+) void;
+pub extern "c" fn metal3d_update_rgba_texture(r: *Metal3DRenderer, tex_id: u32, width: u32, height: u32, rgba: [*]const u8) void;
 pub extern "c" fn metal3d_end_frame(r: *Metal3DRenderer) void;
+
+pub const CameoQuad = struct {
+    tex_id: u32,
+    u0: f32,
+    v0: f32,
+    u1: f32,
+    v1: f32,
+};
 
 pub const GpuSubMesh = struct {
     mesh_id: u32,
@@ -293,6 +310,66 @@ pub const AssetCache = struct {
         return gm;
     }
 
+    /// Resolves a SAGE MappedImage cameo (from !ZHE8CameoHD_99.big / MappedImages INI) to GPU texture + UV rect!
+    pub fn getCameo(self: *AssetCache, mapped_image_name: []const u8) ?CameoQuad {
+        if (mapped_image_name.len == 0) return null;
+        const mi = self.reg.getMappedImage(mapped_image_name) orelse return null;
+        if (mi.texture.len == 0) return null;
+        const tid = self.getTexture(mi.texture);
+        if (tid == 0) return null;
+        const tw = @as(f32, @floatFromInt(@max(1, mi.texture_width)));
+        const th = @as(f32, @floatFromInt(@max(1, mi.texture_height)));
+        return .{
+            .tex_id = tid,
+            .u0 = @as(f32, @floatFromInt(mi.left)) / tw,
+            .v0 = @as(f32, @floatFromInt(mi.top)) / th,
+            .u1 = @as(f32, @floatFromInt(mi.right)) / tw,
+            .v1 = @as(f32, @floatFromInt(mi.bottom)) / th,
+        };
+    }
+
+    /// Generates and uploads a crisp 256x256 shaded-relief radar terrain texture directly from MapData!
+    pub fn buildMinimapTexture(self: *AssetCache, map_data: *const @import("../map/reader.zig").MapData) u32 {
+        const sz: usize = 256;
+        const pixels = self.allocator.alloc(u8, sz * sz * 4) catch return 0;
+        defer self.allocator.free(pixels);
+
+        const mw = map_data.worldWidth();
+        const mh = map_data.worldHeight();
+        const sun = map_data.lighting.direction.normalize();
+
+        for (0..sz) |py| {
+            // Top of minimap (py=0) corresponds to north (wy = mh)
+            const wy = (1.0 - (@as(f32, @floatFromInt(py)) + 0.5) / @as(f32, @floatFromInt(sz))) * mh;
+            const cy: u32 = @min(map_data.height - 1, @as(u32, @intFromFloat(std.math.clamp(wy / 10.0, 0, @as(f32, @floatFromInt(map_data.height - 1))))));
+            for (0..sz) |px| {
+                const wx = ((@as(f32, @floatFromInt(px)) + 0.5) / @as(f32, @floatFromInt(sz))) * mw;
+                const cx: u32 = @min(map_data.width - 1, @as(u32, @intFromFloat(std.math.clamp(wx / 10.0, 0, @as(f32, @floatFromInt(map_data.width - 1))))));
+                const z = map_data.sampleHeight(wx, wy);
+                const norm = map_data.cellNormal(cx, cy);
+                const shade = std.math.clamp(0.45 + 0.65 * @max(0.0, norm.dot(.{ .x = -sun.x, .y = -sun.y, .z = @abs(sun.z) + 0.4 })), 0.25, 1.15);
+                const slope = 1.0 - norm.z;
+                const elev_n = std.math.clamp(z / 90.0, 0.0, 1.0);
+
+                // Warm desert/olive/alpine terrain relief palette with dark cliff edges
+                var r: f32 = (0.42 + 0.28 * elev_n) * shade;
+                var g: f32 = (0.39 + 0.24 * elev_n) * shade;
+                var b: f32 = (0.28 + 0.16 * elev_n) * shade;
+                if (slope > 0.22) {
+                    r *= 0.62;
+                    g *= 0.58;
+                    b *= 0.52;
+                }
+                const off = (py * sz + px) * 4;
+                pixels[off + 0] = @intFromFloat(std.math.clamp(r * 255.0, 0, 255));
+                pixels[off + 1] = @intFromFloat(std.math.clamp(g * 255.0, 0, 255));
+                pixels[off + 2] = @intFromFloat(std.math.clamp(b * 255.0, 0, 255));
+                pixels[off + 3] = 255;
+            }
+        }
+        return metal3d_upload_texture(self.renderer, sz, sz, 1, 0, pixels.ptr, @intCast(pixels.len));
+    }
+
     pub fn drawModel(
         self: *AssetCache,
         gm: *const GpuModel,
@@ -303,6 +380,8 @@ pub const AssetCache = struct {
         house_rgb: [3]f32,
         flash_rgb: [3]f32,
         flash_blend: f32,
+        anim_time: f32,
+        recoil: f32,
     ) void {
         var pivot_mats: [64]math.Mat4 = @splat(math.Mat4.identity);
         if (gm.pivots.len > 0) {
@@ -310,7 +389,7 @@ pub const AssetCache = struct {
                 .arena = undefined,
                 .pivots = gm.pivots,
             };
-            tmp_model.computePivotMatrices(&pivot_mats, turret_rel_yaw);
+            tmp_model.computePivotMatrices(&pivot_mats, turret_rel_yaw, anim_time, recoil);
         }
 
         var scale_mat = math.Mat4.identity;
