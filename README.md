@@ -220,9 +220,32 @@ zig build test-w3d
 - **Skirmish Modes, Maps & Doctrines**: `1v1 Duel`, `1v1v1 FFA`, and `1v2 Team` (allied AI) across **4 maps** (`Desert Fury`, `Twin Rivers`, `Urban Fortress`, and snowy `Alpine Pass` with ambient biome weather) with HQ Destroy / Total War modes, directional rear-armor flanking (`+35%` damage) & hover counter badges, killstreak callouts & match Tactical Grade (`S+`–`C`), adaptive counter-producing & crate-hunting AI, USA Repair Drones & Paladin Point-Defense Lasers, China Horde Bonus & Overlord Propaganda Aura, and GLA Vehicle Salvage & Rebel Hole pop-outs
 - **Generals Powers & HUD**: `V` (Spy Satellite recon) / `U` (Emergency Field Repair: heals friendly units `+65%` & buildings `+35%` in zone) / `B` (Faction Strike: Particle Cannon / Nuke Barrage / Scud Ambush) / `I` (Tactical Intel scoreboard) / `?` (In-game Tactical Controls overlay) / `P` or `Esc` (Pause) / `+`/`-` or top-bar speed pill (`0.5×–4×`) / `F` (Fog of War) / `M` (Mute) / `[`/`]` (Volume) / `N` (Next music track; stereo spatial panning & off-screen attenuation on combat SFX)
 
-### Retail Game Assets (`.big` Archives Required)
+### Retail Game Assets & Easy Setup (`.big` Archives Required)
 
-This port requires genuine retail *Command & Conquer: Generals - Zero Hour* `.big` archives (no placeholder or fallback assets). Obtain the game via *Command & Conquer: The Ultimate Collection* on [Steam](https://store.steampowered.com/bundle/39394) or the EA App, as documented in [TheSuperHackers/GeneralsGameCode](https://github.com/TheSuperHackers/GeneralsGameCode), and mount the retail directory with `GENERALS_DATA_DIR` / `--data-dir`.
+This native macOS Metal 3D port requires genuine *Command & Conquer: Generals — Zero Hour* `.big` archives (no fallback prototypes or placeholder assets). Obtain the game via *Command & Conquer: The Ultimate Collection* on [Steam](https://store.steampowered.com/bundle/39394) or the EA App, as documented in [TheSuperHackers/GeneralsGameCode](https://github.com/TheSuperHackers/GeneralsGameCode).
+
+```bash
+# 1. Configure your .big directory (auto-detects SteamCMD, ~/Downloads/ZHE_BIG100a, or extracts a .7z pack):
+./scripts/setup-data.sh --detect
+# Or download official Windows Zero Hour .big files directly to macOS via SteamCMD (App ID 2732960):
+./scripts/setup-data.sh --steam YOUR_STEAM_USERNAME
+
+# 2. Build, test, and install native Metal 3D /Applications/Generals.app + sage-cli (Zig 0.17.1+):
+./scripts/install-macos.sh
+
+# 3. Inspect mounted .big archives, INI templates, maps, 3D W3D/DDS assets, audio, and 30Hz lockstep CRC:
+sage-cli status
+sage-cli validate-ini
+sage-cli dump-map
+sage-cli audit-gfx
+sage-cli audit-audio
+sage-cli sim-test
+
+# 4. Launch native Metal 3D Generals Zero Hour:
+open /Applications/Generals.app
+# Or from terminal with a specific official map from MapsZH.big / !ZHE8Maps_99.big:
+generals --map "Maps/Alpine Assault/Alpine Assault.map"
+```
 
 ---
 

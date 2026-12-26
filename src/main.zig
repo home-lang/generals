@@ -249,7 +249,14 @@ pub fn main(init: std.process.Init) !void {
     defer reg.deinit();
     try reg.loadFromVfs(allocator, &vfs);
 
-    // 3. Load real .map binary terrain & placed objects
+    // 3. Load real .map binary terrain & placed objects + verify ControlBar.wnd from .big
+    if (vfs.readBigSlice("window/controlbar.wnd")) |wnd_bytes| {
+        if (sage.ui.wnd_parser.parse(allocator, wnd_bytes)) |lay_const| {
+            var lay = lay_const;
+            defer lay.deinit();
+        } else |_| {}
+    } else |_| {}
+
     const map_raw = vfs.readBigSlice(map_arg) catch blk: {
         const all_maps = try vfs.listMatching(allocator, "", ".map");
         defer allocator.free(all_maps);
@@ -343,20 +350,52 @@ pub fn main(init: std.process.Init) !void {
     // 8. Main Decoupled Render (60-120 Hz) + Fixed 30 Hz GameLogic Loop
     var paused = false;
     var attack_move_mode = false;
+    var pending_build_slot: ?u8 = null; // 0=Power, 1=Supply, 2=Barracks, 3=WarFactory
     var drag_selecting = false;
     var drag_start_x: f32 = 0;
     var drag_start_y: f32 = 0;
     var last_mid_x: f32 = 0;
     var sim_accum: f32 = 0.0;
     var rendered_frames: u32 = 0;
+    var control_groups: [10][64]u32 = @splat(@splat(0));
+    var control_group_lens: [10]usize = @splat(0);
     const identity_mat: [16]f32 = @bitCast(sage.math.Mat4.identity.cols);
 
     while (!win.should_close) {
         if (!macos_window_poll_events(&win)) break;
-        if (win.key_escape_pressed) break;
+        if (win.key_escape_pressed) {
+            if (pending_build_slot != null) {
+                pending_build_slot = null;
+            } else break;
+        }
         if (win.key_p_pressed) paused = !paused;
         if (win.key_m_pressed) audio_eng.muted = !audio_eng.muted;
         if (win.key_g_pressed) attack_move_mode = !attack_move_mode;
+        if (win.key_tab_pressed) {
+            for (sim.objects.items) |*o| {
+                o.selected = (o.alive and o.owner == 0 and !o.template.is_structure and !o.template.is_dozer and !o.template.is_harvester);
+            }
+        }
+
+        // Control Groups: Ctrl+1..9 assign, 1..9 recall
+        if (win.number_key_pressed >= 1 and win.number_key_pressed <= 9) {
+            const gidx: usize = @intCast(win.number_key_pressed);
+            if (win.key_ctrl or win.key_alt) {
+                var cnt: usize = 0;
+                for (sim.objects.items) |o| {
+                    if (o.alive and o.owner == 0 and o.selected and cnt < 64) {
+                        control_groups[gidx][cnt] = o.id;
+                        cnt += 1;
+                    }
+                }
+                control_group_lens[gidx] = cnt;
+            } else if (control_group_lens[gidx] > 0) {
+                for (sim.objects.items) |*o| o.selected = false;
+                for (control_groups[gidx][0..control_group_lens[gidx]]) |uid| {
+                    if (sim.findObject(uid)) |obj| obj.selected = true;
+                }
+            }
+        }
 
         const vw: f32 = if (win.width > 100) win.width else 1440.0;
         const vh: f32 = if (win.height > 100) win.height else 900.0;
@@ -409,6 +448,12 @@ pub fn main(init: std.process.Init) !void {
             try sim.startSkirmish(.gla, .usa);
         }
 
+        // Minimap geometry (bottom-left 116x116 panel)
+        const mm_x: f32 = 12.0;
+        const mm_y: f32 = vh - hud_h + 6.0;
+        const mm_sz: f32 = 116.0;
+        const on_minimap = (mx >= mm_x and mx <= mm_x + mm_sz and my >= mm_y and my <= mm_y + mm_sz);
+
         // Quick production hotkeys (Q/E/Z/C train real INI faction units!)
         const roster = logic.rosterForFaction(p1_faction);
         if (win.key_q_pressed or win.key_e_pressed or win.key_z_pressed or win.key_c_pressed) {
@@ -448,11 +493,60 @@ pub fn main(init: std.process.Init) !void {
             }
         }
 
+        // Clickable Bottom Control Bar buttons (Train 4 slots + Build 4 slots + Superweapon)
+        const btn_y_row1 = vh - hud_h + 12.0;
+        const btn_y_row2 = vh - hud_h + 62.0;
+        const btn_w: f32 = 128.0;
+        const btn_h: f32 = 42.0;
+        const btn_base_x: f32 = 144.0;
+        const btn_gap: f32 = 8.0;
+
+        if (win.mouse_left_clicked and my >= vh - hud_h and !on_minimap) {
+            // Row 1: Train Infantry / Light / MBT / Heavy
+            const train_names = [4][]const u8{ roster.infantry_basic, roster.vehicle_light, roster.vehicle_mbt, roster.vehicle_heavy };
+            for (0..4) |bi| {
+                const bx = btn_base_x + @as(f32, @floatFromInt(bi)) * (btn_w + btn_gap);
+                if (mx >= bx and mx <= bx + btn_w and my >= btn_y_row1 and my <= btn_y_row1 + btn_h) {
+                    const want_bk = (bi == 0);
+                    for (sim.objects.items) |o| {
+                        if (!o.alive or o.owner != 0 or !o.template.is_structure or o.train_tpl != null) continue;
+                        const is_bk = std.mem.indexOf(u8, o.template.name, "Barracks") != null;
+                        const is_wf = std.mem.indexOf(u8, o.template.name, "WarFactory") != null or std.mem.indexOf(u8, o.template.name, "ArmsDealer") != null;
+                        if ((want_bk and is_bk) or (!want_bk and is_wf)) {
+                            sim.pushCommand(.{ .slot = 0, .kind = .train_unit, .unit_id = o.id, .template_name = train_names[bi] });
+                            break;
+                        }
+                    }
+                }
+            }
+            // Row 2: Build Power / Supply / Barracks / War Factory
+            for (0..4) |bi| {
+                const bx = btn_base_x + @as(f32, @floatFromInt(bi)) * (btn_w + btn_gap);
+                if (mx >= bx and mx <= bx + btn_w and my >= btn_y_row2 and my <= btn_y_row2 + btn_h) {
+                    pending_build_slot = @intCast(bi);
+                }
+            }
+        }
+
+        // Left-click build placement on 3D terrain if pending_build_slot is active
+        if (pending_build_slot) |bslot| {
+            if (win.mouse_right_clicked) {
+                pending_build_slot = null;
+            } else if (win.mouse_left_clicked and my < vh - hud_h) {
+                if (cam.screenToGround(mx, my, vw, vh, cam.target.z)) |gp| {
+                    const build_names = [4][]const u8{ roster.power, roster.supply, roster.barracks, roster.war_factory };
+                    sim.pushCommand(.{
+                        .slot = 0,
+                        .kind = .build_structure,
+                        .pos = .{ .x = gp.x, .y = gp.y },
+                        .template_name = build_names[bslot],
+                    });
+                    pending_build_slot = null;
+                }
+            }
+        }
+
         // Minimap click-jump (bottom-left 116x116 panel)
-        const mm_x: f32 = 12.0;
-        const mm_y: f32 = vh - hud_h + 6.0;
-        const mm_sz: f32 = 116.0;
-        const on_minimap = (mx >= mm_x and mx <= mm_x + mm_sz and my >= mm_y and my <= mm_y + mm_sz);
         if (on_minimap and win.mouse_left_down) {
             const nx = (mx - mm_x) / mm_sz;
             const ny = 1.0 - (my - mm_y) / mm_sz;
@@ -690,10 +784,57 @@ pub fn main(init: std.process.Init) !void {
             gfx.metal3d_push_hud_rect(cam_mx - 8, cam_my - 6, 16, 2, 1, 1, 1, 0.9);
             gfx.metal3d_push_hud_rect(cam_mx - 8, cam_my + 4, 16, 2, 1, 1, 1, 0.9);
 
-            // Command Bar controls legend
-            drawHudText(146, vh - hud_h + 16, 2.0, "TRAIN: [Q] INFANTRY  [E] LIGHT VEH  [Z] MBT TANK  [C] HEAVY TANK", 0.88, 0.92, 0.96, 0.95);
-            drawHudText(146, vh - hud_h + 44, 2.0, "ORDERS: LMB SELECT  RMB MOVE/ATTACK  [G] ATK-MOVE  [B] SUPERWEAPON  [X] STOP", 0.72, 0.82, 0.92, 0.92);
-            drawHudText(146, vh - hud_h + 72, 2.0, "CAMERA: WASD PAN  SCROLL ZOOM  MMB/[/] ORBIT  [H] HQ  [F1/F2/F3] USA/CHINA/GLA", 0.68, 0.76, 0.84, 0.90);
+            // Interactive Clickable Command Grid (Row 1: Train Units, Row 2: Construct Buildings)
+            const train_labels = [4][]const u8{ "[Q] INFANTRY", "[E] LIGHT VEH", "[Z] MBT TANK", "[C] HEAVY TANK" };
+            const build_labels = [4][]const u8{ "BLD POWER", "BLD SUPPLY", "BLD BARRACKS", "BLD FACTORY" };
+            for (0..4) |bi| {
+                const bx = btn_base_x + @as(f32, @floatFromInt(bi)) * (btn_w + btn_gap);
+                gfx.metal3d_push_hud_rect(bx, btn_y_row1, btn_w, btn_h, 0.14, 0.20, 0.28, 0.94);
+                gfx.metal3d_push_hud_rect(bx, btn_y_row1, btn_w, 2, 0.45, 0.72, 0.96, 0.95);
+                drawHudText(bx + 8, btn_y_row1 + 14, 1.5, train_labels[bi], 0.92, 0.96, 1.0, 1.0);
+
+                const is_placing = (pending_build_slot != null and pending_build_slot.? == bi);
+                gfx.metal3d_push_hud_rect(bx, btn_y_row2, btn_w, btn_h, if (is_placing) 0.32 else 0.14, if (is_placing) 0.28 else 0.16, 0.14, 0.94);
+                gfx.metal3d_push_hud_rect(bx, btn_y_row2, btn_w, 2, 0.92, 0.72, 0.26, 0.95);
+                drawHudText(bx + 8, btn_y_row2 + 14, 1.5, build_labels[bi], 0.96, 0.88, 0.62, 1.0);
+            }
+
+            // Right-side Selected Unit / Building Inspector (real localized generals.str DisplayName!)
+            const insp_x = btn_base_x + 4.0 * (btn_w + btn_gap) + 14.0;
+            if (vw > insp_x + 220.0) {
+                gfx.metal3d_push_hud_rect(insp_x, btn_y_row1, vw - insp_x - 14.0, hud_h - 22.0, 0.10, 0.12, 0.16, 0.92);
+                var first_sel: ?*const logic.Object = null;
+                var sel_count: usize = 0;
+                for (sim.objects.items) |*o| {
+                    if (o.alive and o.owner == 0 and o.selected) {
+                        if (first_sel == null) first_sel = o;
+                        sel_count += 1;
+                    }
+                }
+                if (first_sel) |so| {
+                    const disp = if (so.template.display_name.len > 0) reg.localizedName(so.template.display_name) else so.template.name;
+                    var ibuf: [128]u8 = undefined;
+                    const title_line = std.fmt.bufPrint(&ibuf, "{s} (x{d})", .{ disp, sel_count }) catch disp;
+                    drawHudText(insp_x + 10, btn_y_row1 + 10, 1.8, title_line, 0.98, 0.86, 0.42, 1.0);
+                    var hbuf: [128]u8 = undefined;
+                    const stat_line = std.fmt.bufPrint(&hbuf, "HP {d:.0}/{d:.0}  WPN: {s}", .{
+                        so.hp, so.max_hp, if (so.template.weapon_primary.len > 0) so.template.weapon_primary else "NONE",
+                    }) catch "READY";
+                    drawHudText(insp_x + 10, btn_y_row1 + 36, 1.5, stat_line, 0.80, 0.90, 0.96, 0.95);
+                    if (so.train_tpl != null and so.train_frames_total > 0) {
+                        const prog = 1.0 - (@as(f32, @floatFromInt(so.train_frames_left)) / @as(f32, @floatFromInt(so.train_frames_total)));
+                        gfx.metal3d_push_hud_rect(insp_x + 10, btn_y_row1 + 64, 220, 10, 0.05, 0.06, 0.08, 0.95);
+                        gfx.metal3d_push_hud_rect(insp_x + 10, btn_y_row1 + 64, 220 * prog, 10, 0.25, 0.88, 0.42, 1.0);
+                    }
+                } else {
+                    drawHudText(insp_x + 10, btn_y_row1 + 12, 1.6, "F1:USA  F2:CHINA  F3:GLA  TAB:ARMY", 0.78, 0.84, 0.90, 0.92);
+                    drawHudText(insp_x + 10, btn_y_row1 + 38, 1.5, "WASD:PAN  SCROLL:ZOOM  MMB:ORBIT  [B]:STRIKE", 0.68, 0.76, 0.84, 0.88);
+                    var cbuf: [96]u8 = undefined;
+                    const cd_s = p0.power_cooldown_frames / logic.LOGIC_HZ;
+                    const pstr = if (cd_s == 0) "SUPERWEAPON STRIKE [B]: READY" else (std.fmt.bufPrint(&cbuf, "SUPERWEAPON [B]: {d}S", .{cd_s}) catch "COOLDOWN");
+                    drawHudText(insp_x + 10, btn_y_row1 + 64, 1.5, pstr, if (cd_s == 0) 0.35 else 0.88, if (cd_s == 0) 0.96 else 0.65, 0.35, 1.0);
+                }
+            }
 
             if (sim.winner_team) |wt| {
                 const msg = if (wt == 0) "VICTORY - ENEMY FORCES DEFEATED" else "DEFEAT - COMMAND CENTER LOST";
