@@ -62,6 +62,14 @@ pub const OrderKind = enum(u8) {
     harvest,
     build_structure,
     patrol,
+    hold_position,
+    garrison_target,
+};
+
+pub const SalvageCrate = struct {
+    pos: math.Vec3,
+    alive: bool = true,
+    lifetime_frames: u32 = 30 * 60,
 };
 
 pub const Object = struct {
@@ -76,6 +84,9 @@ pub const Object = struct {
     hp: f32 = 100,
     max_hp: f32 = 100,
     alive: bool = true,
+    is_rubble: bool = false,
+    is_gla_hole: bool = false,
+    gla_hole_rebuild_frames: u32 = 0,
     selected: bool = false,
     veterancy: u8 = 0, // 0=Regular, 1=Veteran, 2=Elite, 3=Heroic
     xp: f32 = 0,
@@ -90,22 +101,26 @@ pub const Object = struct {
     path_idx: usize = 0,
     // Combat (driven by real WeaponTemplate & ArmorTemplate!)
     weapon_cooldown_frames: u32 = 0,
+    recoil_frames: u8 = 0,
     clip_remaining: u32 = 0,
     reload_frames: u32 = 0,
     // Economy / Harvesting
     cargo_cash: i32 = 0,
     harvest_timer_frames: u32 = 0,
     returning_to_base: bool = false,
-    // Construction / Production
+    // Construction / Multi-Item Production Queue (up to 5 queued units!)
     under_construction: bool = false,
+    repairing: bool = false,
     build_progress: f32 = 1.0,
     pending_build_tpl: ?*const ini_mod.ThingTemplate = null,
-    train_tpl: ?*const ini_mod.ThingTemplate = null,
+    train_queue: [5]?*const ini_mod.ThingTemplate = @splat(null),
+    train_queue_len: u8 = 0,
     train_frames_left: u32 = 0,
     train_frames_total: u32 = 0,
     rally_pos: math.Vec2 = .{},
-    // Containment (Garrison / Transport fireports)
+    // Containment (GarrisonContain up to 6 infantry firing out of civilian buildings!)
     garrison_count: u8 = 0,
+    garrison_tpl: ?*const ini_mod.ThingTemplate = null,
     // SuperHackers PR #3800 & #3790: frame-rate-independent flash timer in LogicFrame units
     flash_end_frame: u32 = 0,
     flash_rgb: [3]f32 = .{ 1, 1, 1 },
@@ -166,9 +181,16 @@ pub const CommandKind = enum(u8) {
     attack_move,
     attack_target,
     patrol,
+    hold_position,
+    scatter,
     stop,
     train_unit,
+    cancel_train,
     build_structure,
+    sell_structure,
+    repair_or_retreat,
+    garrison_building,
+    unload_garrison,
     generals_power,
 };
 
@@ -244,6 +266,8 @@ pub fn rosterForFaction(f: FactionKind) FactionRoster {
     };
 }
 
+pub const FOG_GRID_SIZE: usize = 64;
+
 pub const GameLogic = struct {
     allocator: std.mem.Allocator,
     reg: *const ini_mod.Registry,
@@ -256,7 +280,12 @@ pub const GameLogic = struct {
     objects: std.ArrayListUnmanaged(Object) = .empty,
     projectiles: std.ArrayListUnmanaged(Projectile) = .empty,
     fx_events: std.ArrayListUnmanaged(FxEvent) = .empty,
+    crates: std.ArrayListUnmanaged(SalvageCrate) = .empty,
     replay_log: std.ArrayListUnmanaged(PlayerCommand) = .empty,
+    /// Player 0 Fog of War grid (0=shroud, 1=explored/fogged, 2=visible now)
+    fog_grid: [FOG_GRID_SIZE * FOG_GRID_SIZE]u8 = @splat(0),
+    fog_enabled: bool = true,
+    last_alert_pos: ?math.Vec2 = null,
     winner_team: ?u8 = null,
 
     pub fn init(allocator: std.mem.Allocator, reg: *const ini_mod.Registry, map: *const map_mod.MapData) !GameLogic {
@@ -273,7 +302,56 @@ pub const GameLogic = struct {
         self.objects.deinit(self.allocator);
         self.projectiles.deinit(self.allocator);
         self.fx_events.deinit(self.allocator);
+        self.crates.deinit(self.allocator);
         self.replay_log.deinit(self.allocator);
+    }
+
+    pub fn isVisibleToPlayer0(self: *const GameLogic, wx: f32, wy: f32) bool {
+        if (!self.fog_enabled) return true;
+        const gx: usize = @min(FOG_GRID_SIZE - 1, @as(usize, @intFromFloat(std.math.clamp(wx / @max(1.0, self.map.worldWidth()), 0.0, 0.999) * @as(f32, FOG_GRID_SIZE))));
+        const gy: usize = @min(FOG_GRID_SIZE - 1, @as(usize, @intFromFloat(std.math.clamp(wy / @max(1.0, self.map.worldHeight()), 0.0, 0.999) * @as(f32, FOG_GRID_SIZE))));
+        return self.fog_grid[gy * FOG_GRID_SIZE + gx] == 2;
+    }
+
+    pub fn fogStateAtCell(self: *const GameLogic, gx: usize, gy: usize) u8 {
+        if (!self.fog_enabled) return 2;
+        if (gx >= FOG_GRID_SIZE or gy >= FOG_GRID_SIZE) return 0;
+        return self.fog_grid[gy * FOG_GRID_SIZE + gx];
+    }
+
+    fn updateFogOfWar(self: *GameLogic) void {
+        // Demote currently-visible (2) -> explored/fogged (1)
+        for (&self.fog_grid) |*c| {
+            if (c.* == 2) c.* = 1;
+        }
+        const mw = @max(1.0, self.map.worldWidth());
+        const mh = @max(1.0, self.map.worldHeight());
+        const cell_w = mw / @as(f32, FOG_GRID_SIZE);
+        const cell_h = mh / @as(f32, FOG_GRID_SIZE);
+
+        for (self.objects.items) |o| {
+            if (!o.alive or o.owner != 0) continue;
+            const radius = @max(220.0, @max(o.template.vision_range, o.template.shroud_clearing_range));
+            const r2 = radius * radius;
+            const fog_max: f32 = @floatFromInt(FOG_GRID_SIZE - 1);
+            const min_gx: usize = @intFromFloat(std.math.clamp((o.pos.x - radius) / cell_w, 0.0, fog_max));
+            const max_gx: usize = @intFromFloat(std.math.clamp((o.pos.x + radius) / cell_w, 0.0, fog_max));
+            const min_gy: usize = @intFromFloat(std.math.clamp((o.pos.y - radius) / cell_h, 0.0, fog_max));
+            const max_gy: usize = @intFromFloat(std.math.clamp((o.pos.y + radius) / cell_h, 0.0, fog_max));
+            var gy = min_gy;
+            while (gy <= max_gy) : (gy += 1) {
+                const cy = (@as(f32, @floatFromInt(gy)) + 0.5) * cell_h;
+                var gx = min_gx;
+                while (gx <= max_gx) : (gx += 1) {
+                    const cx = (@as(f32, @floatFromInt(gx)) + 0.5) * cell_w;
+                    const dx = cx - o.pos.x;
+                    const dy = cy - o.pos.y;
+                    if (dx * dx + dy * dy <= r2) {
+                        self.fog_grid[gy * FOG_GRID_SIZE + gx] = 2;
+                    }
+                }
+            }
+        }
     }
 
     /// Initializes a 1v1 (or N-player) Skirmish directly on the real .map start positions + real placed map objects!
@@ -284,7 +362,10 @@ pub const GameLogic = struct {
         self.objects.clearRetainingCapacity();
         self.projectiles.clearRetainingCapacity();
         self.fx_events.clearRetainingCapacity();
+        self.crates.clearRetainingCapacity();
         self.replay_log.clearRetainingCapacity();
+        @memset(&self.fog_grid, 0);
+        self.last_alert_pos = null;
         self.winner_team = null;
         self.players = @splat(.{});
 
@@ -315,6 +396,7 @@ pub const GameLogic = struct {
         try self.spawnStartingBase(0, s0);
         try self.spawnStartingBase(1, s1);
         self.recomputePower();
+        self.updateFogOfWar();
     }
 
     fn resolveTemplate(self: *const GameLogic, preferred: []const u8, fallback_substr: []const u8) ?*const ini_mod.ThingTemplate {
@@ -457,19 +539,116 @@ pub const GameLogic = struct {
                 obj.target_id = 0;
                 obj.path.count = 0;
             },
+            .hold_position => {
+                const obj = self.findObject(cmd.unit_id) orelse return;
+                if (obj.owner != cmd.slot or obj.template.is_structure) return;
+                obj.order = .hold_position;
+                obj.path.count = 0;
+            },
+            .scatter => {
+                const obj = self.findObject(cmd.unit_id) orelse return;
+                if (obj.owner != cmd.slot or obj.template.is_structure) return;
+                const ang = self.prng.random().float(f32) * std.math.tau;
+                const dst = math.Vec2{
+                    .x = std.math.clamp(obj.pos.x + @cos(ang) * 70.0, 40.0, self.map.worldWidth() - 40.0),
+                    .y = std.math.clamp(obj.pos.y + @sin(ang) * 70.0, 40.0, self.map.worldHeight() - 40.0),
+                };
+                obj.order = .move;
+                obj.target_pos = dst;
+                obj.path = self.pathfinder.findPath(.{ .x = obj.pos.x, .y = obj.pos.y }, dst, obj.template.is_aircraft);
+                obj.path_idx = 0;
+            },
             .train_unit => {
                 const bld = self.findObject(cmd.unit_id) orelse return;
-                if (bld.owner != cmd.slot or !bld.template.is_structure or bld.train_tpl != null) return;
+                if (bld.owner != cmd.slot or !bld.template.is_structure or bld.train_queue_len >= 5) return;
                 const tpl = self.reg.getObject(cmd.template_name) orelse return;
                 const cost: i32 = if (tpl.build_cost > 0) tpl.build_cost else 600;
                 if (self.players[cmd.slot].cash < cost) return;
                 self.players[cmd.slot].cash -= cost;
-                const base_sec: f32 = if (tpl.build_time > 0.5) tpl.build_time else 6.0;
-                const penalty: f32 = if (self.players[cmd.slot].isLowPower()) 2.0 else 1.0;
-                const frames: u32 = @max(15, @as(u32, @intFromFloat(base_sec * penalty * @as(f32, @floatFromInt(LOGIC_HZ)))));
-                bld.train_tpl = tpl;
-                bld.train_frames_left = frames;
-                bld.train_frames_total = frames;
+                bld.train_queue[bld.train_queue_len] = tpl;
+                if (bld.train_queue_len == 0) {
+                    const base_sec: f32 = if (tpl.build_time > 0.5) tpl.build_time else 6.0;
+                    const penalty: f32 = if (self.players[cmd.slot].isLowPower()) 2.0 else 1.0;
+                    const frames: u32 = @max(15, @as(u32, @intFromFloat(base_sec * penalty * @as(f32, @floatFromInt(LOGIC_HZ)))));
+                    bld.train_frames_left = frames;
+                    bld.train_frames_total = frames;
+                }
+                bld.train_queue_len += 1;
+            },
+            .cancel_train => {
+                const bld = self.findObject(cmd.unit_id) orelse return;
+                if (bld.owner != cmd.slot or bld.train_queue_len == 0) return;
+                bld.train_queue_len -= 1;
+                if (bld.train_queue[bld.train_queue_len]) |tpl| {
+                    const cost: i32 = if (tpl.build_cost > 0) tpl.build_cost else 600;
+                    self.players[cmd.slot].cash += cost;
+                }
+                bld.train_queue[bld.train_queue_len] = null;
+                if (bld.train_queue_len == 0) {
+                    bld.train_frames_left = 0;
+                    bld.train_frames_total = 0;
+                }
+            },
+            .sell_structure => {
+                const bld = self.findObject(cmd.unit_id) orelse return;
+                if (bld.owner != cmd.slot or !bld.template.is_structure) return;
+                const cost: i32 = if (bld.template.build_cost > 0) bld.template.build_cost else 800;
+                self.players[cmd.slot].cash += @divTrunc(cost, 2);
+                bld.alive = false;
+                self.pathfinder.setBuildingFootprint(bld.pos.x, bld.pos.y, @max(14.0, bld.template.geometry_major_radius), false);
+                self.recomputePower();
+            },
+            .repair_or_retreat => {
+                const obj = self.findObject(cmd.unit_id) orelse return;
+                if (obj.owner != cmd.slot) return;
+                if (obj.template.is_structure) {
+                    if (obj.hp < obj.max_hp) obj.repairing = true;
+                } else {
+                    // Smart Tactical Retreat to nearest friendly War Factory / Barracks / HQ!
+                    var best_pos: ?math.Vec2 = null;
+                    var best_d2: f32 = 1e18;
+                    for (self.objects.items) |other| {
+                        if (!other.alive or other.owner != cmd.slot or !other.template.is_structure) continue;
+                        const dx = other.pos.x - obj.pos.x;
+                        const dy = other.pos.y - obj.pos.y;
+                        const d2 = dx * dx + dy * dy;
+                        if (d2 < best_d2) {
+                            best_d2 = d2;
+                            best_pos = .{ .x = other.pos.x, .y = other.pos.y };
+                        }
+                    }
+                    if (best_pos) |bp| {
+                        obj.order = .move;
+                        obj.target_pos = bp;
+                        obj.path = self.pathfinder.findPath(.{ .x = obj.pos.x, .y = obj.pos.y }, bp, obj.template.is_aircraft);
+                        obj.path_idx = 0;
+                    }
+                }
+            },
+            .garrison_building => {
+                const inf = self.findObject(cmd.unit_id) orelse return;
+                const bld = self.findObject(cmd.target_id) orelse return;
+                if (inf.owner != cmd.slot or !inf.template.is_infantry) return;
+                if (!bld.template.is_garrisonable or bld.garrison_count >= 6) return;
+                if (bld.owner != NEUTRAL_SLOT and bld.owner != cmd.slot) return;
+                inf.order = .garrison_target;
+                inf.target_id = bld.id;
+                inf.path = self.pathfinder.findPath(.{ .x = inf.pos.x, .y = inf.pos.y }, .{ .x = bld.pos.x, .y = bld.pos.y }, false);
+                inf.path_idx = 0;
+            },
+            .unload_garrison => {
+                const bld = self.findObject(cmd.unit_id) orelse return;
+                if (bld.owner != cmd.slot or bld.garrison_count == 0) return;
+                const tpl = bld.garrison_tpl orelse return;
+                const cnt = bld.garrison_count;
+                bld.garrison_count = 0;
+                bld.garrison_tpl = null;
+                bld.owner = NEUTRAL_SLOT;
+                for (0..cnt) |gi| {
+                    const ang = (@as(f32, @floatFromInt(gi)) / @as(f32, @floatFromInt(cnt))) * std.math.tau;
+                    const r = bld.template.geometry_major_radius + 18.0;
+                    _ = self.spawnObject(cmd.slot, tpl, bld.pos.x + @cos(ang) * r, bld.pos.y + @sin(ang) * r, ang) catch {};
+                }
             },
             .build_structure => {
                 const tpl = self.reg.getObject(cmd.template_name) orelse return;
@@ -554,6 +733,7 @@ pub const GameLogic = struct {
             obj.prev_yaw = obj.yaw;
 
             if (obj.weapon_cooldown_frames > 0) obj.weapon_cooldown_frames -= 1;
+            if (obj.recoil_frames > 0) obj.recoil_frames -= 1;
             if (obj.reload_frames > 0) {
                 obj.reload_frames -= 1;
                 if (obj.reload_frames == 0 and obj.template.weapon_primary.len > 0) {
@@ -563,7 +743,50 @@ pub const GameLogic = struct {
                 }
             }
 
-            // Heroic auto-heal
+            // Authentic GLA Hole auto-reconstruction!
+            if (obj.is_gla_hole) {
+                if (obj.gla_hole_rebuild_frames > 0) {
+                    obj.gla_hole_rebuild_frames -= 1;
+                } else {
+                    obj.is_gla_hole = false;
+                    obj.under_construction = true;
+                    obj.build_progress = 0.15;
+                    obj.hp = @max(25.0, obj.max_hp * 0.20);
+                }
+                continue;
+            }
+
+            // Structure self-repair (costs small cash trickle while repairing)
+            if (obj.template.is_structure and obj.repairing and obj.owner < MAX_PLAYERS) {
+                if (obj.hp < obj.max_hp and self.players[obj.owner].cash >= 2) {
+                    if (self.logic_frame % 6 == 0) {
+                        self.players[obj.owner].cash -= 2;
+                        obj.hp = @min(obj.max_hp, obj.hp + obj.max_hp * 0.015);
+                    }
+                } else {
+                    obj.repairing = false;
+                }
+            }
+
+            // Garrison arrival check for infantry entering a civilian building
+            if (obj.order == .garrison_target and obj.target_id != 0 and obj.template.is_infantry) {
+                if (self.findObject(obj.target_id)) |bld| {
+                    const gdx = bld.pos.x - obj.pos.x;
+                    const gdy = bld.pos.y - obj.pos.y;
+                    const gr = bld.template.geometry_major_radius + 26.0;
+                    if (gdx * gdx + gdy * gdy <= gr * gr and bld.garrison_count < 6 and (bld.owner == NEUTRAL_SLOT or bld.owner == obj.owner)) {
+                        bld.owner = obj.owner;
+                        bld.garrison_count += 1;
+                        bld.garrison_tpl = obj.template;
+                        obj.alive = false;
+                        continue;
+                    }
+                } else {
+                    obj.order = .idle;
+                }
+            }
+
+            // Heroic auto-heal & friendly War Factory / Barracks nearby repair aura!
             if (obj.veterancy >= 3 and obj.hp < obj.max_hp and self.logic_frame % 15 == 0) {
                 obj.hp = @min(obj.max_hp, obj.hp + obj.max_hp * 0.02);
             }
@@ -582,17 +805,32 @@ pub const GameLogic = struct {
                 continue;
             }
 
-            // Structure production queue
+            // Structure multi-item production queue (up to 5 queued units!)
             if (obj.template.is_structure) {
-                if (obj.train_tpl) |ttpl| {
+                if (obj.train_queue_len > 0) {
                     if (obj.train_frames_left > 0) {
                         obj.train_frames_left -= 1;
-                    } else {
+                    } else if (obj.train_queue[0]) |ttpl| {
                         const sx = obj.pos.x + @cos(obj.yaw) * (obj.template.geometry_major_radius + 26.0);
                         const sy = obj.pos.y + @sin(obj.yaw) * (obj.template.geometry_major_radius + 26.0);
                         const owner = obj.owner;
                         const rally = obj.rally_pos;
-                        obj.train_tpl = null;
+                        // Shift queue left
+                        for (0..4) |qi| obj.train_queue[qi] = obj.train_queue[qi + 1];
+                        obj.train_queue[4] = null;
+                        obj.train_queue_len -= 1;
+                        if (obj.train_queue_len > 0) {
+                            if (obj.train_queue[0]) |next_tpl| {
+                                const base_sec: f32 = if (next_tpl.build_time > 0.5) next_tpl.build_time else 6.0;
+                                const penalty: f32 = if (self.players[owner].isLowPower()) 2.0 else 1.0;
+                                const frames: u32 = @max(15, @as(u32, @intFromFloat(base_sec * penalty * @as(f32, @floatFromInt(LOGIC_HZ)))));
+                                obj.train_frames_left = frames;
+                                obj.train_frames_total = frames;
+                            }
+                        } else {
+                            obj.train_frames_left = 0;
+                            obj.train_frames_total = 0;
+                        }
                         if (self.spawnObject(owner, ttpl, sx, sy, obj.yaw)) |spawned| {
                             spawned.order = .attack_move;
                             spawned.target_pos = rally;
@@ -614,16 +852,49 @@ pub const GameLogic = struct {
                 self.stepMovement(idx);
             }
 
-            // Weapon acquisition & firing (with real INI WeaponTemplate & ArmorTemplate!)
-            if (obj.owner < MAX_PLAYERS and obj.template.weapon_primary.len > 0) {
+            // Weapon acquisition & firing (including garrisoned civilian buildings firing out!)
+            if (obj.owner < MAX_PLAYERS and (obj.template.weapon_primary.len > 0 or obj.garrison_count > 0)) {
                 self.stepCombat(idx);
             }
         }
 
-        // 3. Step ballistic projectiles & impact damage
+        // 2b. Salvage Crate pickup (GLA vehicles upgrade firepower+HP, others gain +$200 bounty!)
+        var ci: usize = 0;
+        while (ci < self.crates.items.len) {
+            const cr = &self.crates.items[ci];
+            if (!cr.alive or cr.lifetime_frames == 0) {
+                _ = self.crates.swapRemove(ci);
+                continue;
+            }
+            cr.lifetime_frames -= 1;
+            var picked = false;
+            for (self.objects.items) |*o| {
+                if (!o.alive or o.owner >= MAX_PLAYERS or o.template.is_structure) continue;
+                const dx = o.pos.x - cr.pos.x;
+                const dy = o.pos.y - cr.pos.y;
+                if (dx * dx + dy * dy <= 28.0 * 28.0) {
+                    if (self.players[o.owner].faction == .gla and o.template.is_vehicle and o.salvage_level < 2) {
+                        o.salvage_level += 1;
+                        o.max_hp *= 1.20;
+                        o.hp = o.max_hp;
+                        o.flash_end_frame = self.logic_frame + 12;
+                        o.flash_rgb = .{ 1.0, 0.88, 0.25 };
+                    } else {
+                        self.players[o.owner].cash += 200;
+                    }
+                    cr.alive = false;
+                    picked = true;
+                    break;
+                }
+            }
+            if (!picked) ci += 1;
+        }
+
+        // 3. Step ballistic projectiles with realistic gravity arcs & impact damage
         var pi: usize = 0;
         while (pi < self.projectiles.items.len) {
             const p = &self.projectiles.items[pi];
+            p.vel.z -= 95.0 * LOGIC_DT; // Parabolic ballistic arc!
             p.pos = p.pos.add(p.vel.scale(LOGIC_DT));
             if (p.frames_left > 0) p.frames_left -= 1;
             const dist = p.pos.sub(p.target_pos).len();
@@ -664,7 +935,8 @@ pub const GameLogic = struct {
             }
         }
 
-        // 6. Check victory condition every 30 frames (1 sec)
+        // 6. Update Fog of War every 10 frames (3x/sec) & check victory every 30 frames (1x/sec)
+        if (self.logic_frame % 10 == 0) self.updateFogOfWar();
         if (self.logic_frame % 30 == 0 and self.winner_team == null) {
             self.checkVictory();
         }
@@ -793,8 +1065,15 @@ pub const GameLogic = struct {
 
     fn stepCombat(self: *GameLogic, idx: usize) void {
         const obj = &self.objects.items[idx];
-        const wpn = self.reg.getWeapon(obj.template.weapon_primary) orelse return;
-        const range = @max(75.0, wpn.attack_range);
+        const wpn_name = if (obj.template.weapon_primary.len > 0)
+            obj.template.weapon_primary
+        else if (obj.garrison_tpl) |gt|
+            gt.weapon_primary
+        else
+            return;
+        const wpn = self.reg.getWeapon(wpn_name) orelse return;
+        const garrison_bonus: f32 = if (obj.garrison_count > 0) 1.35 else 1.0;
+        const range = @max(75.0, wpn.attack_range) * garrison_bonus;
         const range_sq = range * range;
         const team = self.players[obj.owner].team;
 
@@ -845,8 +1124,8 @@ pub const GameLogic = struct {
         obj.turret_yaw = smoothAngle(obj.turret_yaw, aim_yaw, 8.0 * LOGIC_DT);
 
         if (d2 > range_sq) {
-            // Chase target if ordered to attack_target
-            if (obj.order == .attack_target and !obj.template.is_structure and (obj.path.count == 0 or self.logic_frame % 30 == 0)) {
+            // Chase target if ordered to attack_target (never chase if holding position!)
+            if (obj.order == .attack_target and obj.order != .hold_position and !obj.template.is_structure and (obj.path.count == 0 or self.logic_frame % 30 == 0)) {
                 obj.path = self.pathfinder.findPath(.{ .x = obj.pos.x, .y = obj.pos.y }, .{ .x = victim.pos.x, .y = victim.pos.y }, obj.template.is_aircraft);
                 obj.path_idx = 0;
             }
@@ -873,6 +1152,7 @@ pub const GameLogic = struct {
             if (nearby >= 5) delay_ms = (delay_ms * 4) / 5;
         }
         obj.weapon_cooldown_frames = @max(5, delay_ms / 33);
+        obj.recoil_frames = 5;
 
         if (wpn.clip_size > 0) {
             if (obj.clip_remaining > 0) obj.clip_remaining -= 1;
@@ -881,8 +1161,9 @@ pub const GameLogic = struct {
             }
         }
 
-        // Veterancy & GLA Salvage damage bonus
-        const vet_mult: f32 = 1.0 + @as(f32, @floatFromInt(obj.veterancy)) * 0.15 + @as(f32, @floatFromInt(obj.salvage_level)) * 0.15;
+        // Veterancy, GLA Salvage, & Garrison fireport firepower scaling
+        const garrison_mult: f32 = if (obj.garrison_count > 0) @as(f32, @floatFromInt(obj.garrison_count)) * 0.75 else 1.0;
+        const vet_mult: f32 = (1.0 + @as(f32, @floatFromInt(obj.veterancy)) * 0.15 + @as(f32, @floatFromInt(obj.salvage_level)) * 0.15) * garrison_mult;
         const dmg = @max(4.0, wpn.primary_damage) * vet_mult;
         const is_laser = std.ascii.eqlIgnoreCase(wpn.damage_type, "LASER");
         const start_p = math.Vec3{ .x = obj.pos.x, .y = obj.pos.y, .z = obj.pos.z + 10.0 };
@@ -901,11 +1182,14 @@ pub const GameLogic = struct {
             const delta = end_p.sub(start_p);
             const dist = @max(1.0, delta.len());
             const spd = @max(180.0, wpn.weapon_speed);
-            const frames: u32 = @max(2, @as(u32, @intFromFloat((dist / spd) * @as(f32, @floatFromInt(LOGIC_HZ)))));
+            const flight_s = dist / spd;
+            const frames: u32 = @max(2, @as(u32, @intFromFloat(flight_s * @as(f32, @floatFromInt(LOGIC_HZ)))));
+            var vel = delta.scale(spd / dist);
+            vel.z += 0.5 * 95.0 * flight_s; // Compensate upward for parabolic gravity arc!
             self.projectiles.append(self.allocator, .{
                 .owner = obj.owner,
                 .pos = start_p,
-                .vel = delta.scale(spd / dist),
+                .vel = vel,
                 .target_pos = end_p,
                 .target_id = victim.id,
                 .damage = dmg,
@@ -941,11 +1225,27 @@ pub const GameLogic = struct {
         // SuperHackers PR #3800: flash duration strictly in LogicFrame units (6 frames = 0.2s)
         victim.flash_end_frame = self.logic_frame + 6;
         victim.flash_rgb = .{ 1.0, 0.45, 0.25 };
+        if (victim.owner == 0) {
+            self.last_alert_pos = .{ .x = victim.pos.x, .y = victim.pos.y };
+        }
 
         if (victim.hp <= 0) {
+            // Authentic GLA Hole mechanic: destroyed GLA structures collapse into a rebuildable hole!
+            if (victim.template.is_structure and !victim.is_gla_hole and victim.owner < MAX_PLAYERS and self.players[victim.owner].faction == .gla) {
+                victim.is_gla_hole = true;
+                victim.gla_hole_rebuild_frames = 30 * 12; // 12 seconds to auto-rebuild unless destroyed
+                victim.hp = @max(60.0, victim.max_hp * 0.22);
+                self.recomputePower();
+                return;
+            }
+            // Drop Salvage Crate when vehicles are destroyed!
+            if (victim.template.is_vehicle) {
+                self.crates.append(self.allocator, .{ .pos = victim.pos }) catch {};
+            }
             victim.alive = false;
             victim.hp = 0;
             if (victim.template.is_structure) {
+                victim.is_rubble = victim.template.rubble_model.len > 0;
                 self.pathfinder.setBuildingFootprint(victim.pos.x, victim.pos.y, @max(14.0, victim.template.geometry_major_radius), false);
                 self.recomputePower();
             }
@@ -955,6 +1255,16 @@ pub const GameLogic = struct {
                 self.players[attacker_slot].generals_xp += 65.0;
                 const new_rank: u8 = @min(5, 1 + @as(u8, @intFromFloat(self.players[attacker_slot].generals_xp / 300.0)));
                 self.players[attacker_slot].generals_rank = new_rank;
+                // Promote attacking squad members near attacker!
+                for (self.objects.items) |*ally| {
+                    if (!ally.alive or ally.owner != attacker_slot or ally.template.is_structure) continue;
+                    const dx = ally.pos.x - from_pos.x;
+                    const dy = ally.pos.y - from_pos.y;
+                    if (dx * dx + dy * dy <= 25.0 * 25.0) {
+                        ally.xp += 100.0;
+                        ally.veterancy = @min(3, @as(u8, @intFromFloat(ally.xp / 180.0)));
+                    }
+                }
             }
             self.fx_events.append(self.allocator, .{
                 .kind = .explosion,
@@ -998,9 +1308,9 @@ pub const GameLogic = struct {
             if (!o.alive or o.owner != slot) continue;
             if (o.template.is_structure) {
                 if (std.mem.indexOf(u8, o.template.name, "WarFactory") != null or std.mem.indexOf(u8, o.template.name, "ArmsDealer") != null) {
-                    if (o.train_tpl == null) wf_id = o.id;
+                    if (o.train_queue_len == 0) wf_id = o.id;
                 } else if (std.mem.indexOf(u8, o.template.name, "Barracks") != null) {
-                    if (o.train_tpl == null) bk_id = o.id;
+                    if (o.train_queue_len == 0) bk_id = o.id;
                 }
             } else if (!o.template.is_dozer and !o.template.is_harvester and o.order == .idle) {
                 idle_combat += 1;
