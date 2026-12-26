@@ -61,6 +61,8 @@ const MacOSWindow = extern struct {
     key_l_pressed: bool,
     key_u_pressed: bool,
     key_j_pressed: bool,
+    key_y_pressed: bool,
+    key_o_pressed: bool,
     key_slash_pressed: bool,
     key_f1_pressed: bool,
     key_f2_pressed: bool,
@@ -351,11 +353,12 @@ pub fn main(init: std.process.Init) !void {
     var map_data = try sage.map.parse(allocator, map_raw);
     defer map_data.deinit();
 
-    // 4. Boot deterministic 30 Hz GameLogic on the real map
+    // 4. Boot deterministic 30 Hz GameLogic on the real map (supporting all 12 Zero Hour Generals!)
     var sim = try logic.GameLogic.init(allocator, &reg, &map_data);
     defer sim.deinit();
-    var p1_faction: logic.FactionKind = .usa;
-    try sim.startSkirmish(p1_faction, .china);
+    var p1_general: logic.GeneralKind = .usa_vanilla;
+    var p2_general: logic.GeneralKind = .china_vanilla;
+    try sim.startSkirmishWithGenerals(p1_general, p2_general);
 
     // 5. Boot native Cocoa Window + Apple Silicon Metal 3D Renderer
     const win_w: u32 = if (loaded_cfg.config.xres >= 800) loaded_cfg.config.xres else 1440;
@@ -390,14 +393,16 @@ pub fn main(init: std.process.Init) !void {
     }
 
     // 7. Setup authentic GameData.ini 3D RTS perspective camera focused on Player 1 HQ
+    const init_h = @max(240.0, reg.game_data.camera_height);
     var cam = sage.gfx.camera.RtsCamera{
-        .height = @max(240.0, reg.game_data.camera_height),
+        .height = init_h,
+        .desired_height = init_h,
         .pitch_deg = 52.0,
     };
     if (map_data.start_positions[0]) |p1s| {
-        cam.target = .{ .x = p1s.x, .y = p1s.y, .z = map_data.sampleHeight(p1s.x, p1s.y) };
+        cam.snapTo(.{ .x = p1s.x, .y = p1s.y, .z = map_data.sampleHeight(p1s.x, p1s.y) });
     } else {
-        cam.target = .{ .x = map_data.worldWidth() * 0.5, .y = map_data.worldHeight() * 0.5, .z = 10.0 };
+        cam.snapTo(.{ .x = map_data.worldWidth() * 0.5, .y = map_data.worldHeight() * 0.5, .z = 10.0 });
     }
 
     try out.print(
@@ -439,6 +444,10 @@ pub fn main(init: std.process.Init) !void {
     var control_group_lens: [10]usize = @splat(0);
     var particles: [256]Particle3D = @splat(.{});
     var particle_cursor: usize = 0;
+    var idle_worker_cycle: usize = 0;
+    var toast_buf: [128]u8 = undefined;
+    var toast_len: usize = 0;
+    var toast_timer: f32 = 0.0;
     const identity_mat: [16]f32 = @bitCast(sage.math.Mat4.identity.cols);
 
     while (!win.should_close) {
@@ -473,8 +482,49 @@ pub fn main(init: std.process.Init) !void {
         }
         if (win.key_space_pressed) {
             if (sim.last_alert_pos) |ap| {
-                cam.target.x = ap.x;
-                cam.target.y = ap.y;
+                cam.focusOn(ap.x, ap.y);
+            }
+        }
+        // [Y] Cycle through idle friendly Dozers / Workers & focus camera!
+        if (win.key_y_pressed) {
+            var worker_ids: [16]u32 = undefined;
+            var wcnt: usize = 0;
+            for (sim.objects.items) |o| {
+                if (o.alive and o.owner == 0 and o.template.is_dozer and wcnt < 16) {
+                    worker_ids[wcnt] = o.id;
+                    wcnt += 1;
+                }
+            }
+            if (wcnt > 0) {
+                const pick_id = worker_ids[idle_worker_cycle % wcnt];
+                idle_worker_cycle += 1;
+                for (sim.objects.items) |*o| o.selected = (o.id == pick_id);
+                if (sim.findObject(pick_id)) |wk| {
+                    cam.focusOn(wk.pos.x, wk.pos.y);
+                }
+            }
+        }
+        // [O] Save compact binary .rep match replay!
+        if (win.key_o_pressed) {
+            var rpath_buf: [512]u8 = undefined;
+            const rpath = if (home) |h|
+                std.fmt.bufPrint(&rpath_buf, "{s}/Library/Application Support/GeneralsZeroHour/Replays/last_match.rep", .{h}) catch "last_match.rep"
+            else
+                "last_match.rep";
+            if (sage.logic.replay.saveToFile(allocator, io, rpath, .{
+                .map_path = map_arg,
+                .p1_general = p1_general,
+                .p2_general = p2_general,
+                .total_frames = sim.logic_frame,
+                .final_crc = sim.computeLogicCRC(),
+            }, sim.replay_log.items)) |_| {
+                const msg = std.fmt.bufPrint(&toast_buf, "REPLAY SAVED ({d} FRAMES, {d} CMDS)", .{ sim.logic_frame, sim.replay_log.items.len }) catch "REPLAY SAVED";
+                toast_len = msg.len;
+                toast_timer = 3.5;
+            } else |_| {
+                const msg = std.fmt.bufPrint(&toast_buf, "REPLAY SAVE FAILED", .{}) catch "REPLAY FAILED";
+                toast_len = msg.len;
+                toast_timer = 3.0;
             }
         }
 
@@ -536,26 +586,31 @@ pub fn main(init: std.process.Init) !void {
         }
         if (win.key_h_pressed) {
             if (map_data.start_positions[0]) |p1s| {
-                cam.target.x = p1s.x;
-                cam.target.y = p1s.y;
+                cam.focusOn(p1s.x, p1s.y);
             }
         }
+        cam.updateDamping(1.0 / 60.0);
         cam.target.z = map_data.sampleHeight(cam.target.x, cam.target.y);
         audio_eng.setListener(cam.target, cam.yaw_rad);
 
-        // Faction switch (F1=USA, F2=China, F3=GLA) & Live Official Map Switcher (F4!)
-        if (win.key_f1_pressed) {
-            p1_faction = .usa;
-            try sim.startSkirmish(.usa, .china);
+        // All 12 Zero Hour Generals cycling: F1 cycles 4 USA Generals, F2 cycles 4 China Generals, F3 cycles 4 GLA Generals!
+        // F4 switches official Zero Hour maps live!
+        if (win.key_f1_pressed or win.key_f2_pressed or win.key_f3_pressed) {
+            if (win.key_f1_pressed) {
+                p1_general = if (p1_general.baseFaction() == .usa) p1_general.nextInFaction() else .usa_vanilla;
+                p2_general = .china_nuke;
+            } else if (win.key_f2_pressed) {
+                p1_general = if (p1_general.baseFaction() == .china) p1_general.nextInFaction() else .china_vanilla;
+                p2_general = .gla_stealth;
+            } else {
+                p1_general = if (p1_general.baseFaction() == .gla) p1_general.nextInFaction() else .gla_vanilla;
+                p2_general = .usa_laser;
+            }
+            try sim.startSkirmishWithGenerals(p1_general, p2_general);
             cache.updateFogTexture(fog_tex_id, &sim.fog_grid);
-        } else if (win.key_f2_pressed) {
-            p1_faction = .china;
-            try sim.startSkirmish(.china, .gla);
-            cache.updateFogTexture(fog_tex_id, &sim.fog_grid);
-        } else if (win.key_f3_pressed) {
-            p1_faction = .gla;
-            try sim.startSkirmish(.gla, .usa);
-            cache.updateFogTexture(fog_tex_id, &sim.fog_grid);
+            const msg = std.fmt.bufPrint(&toast_buf, "GENERAL: {s}", .{p1_general.displayName()}) catch "GENERAL SWITCHED";
+            toast_len = msg.len;
+            toast_timer = 3.2;
         } else if (win.key_f4_pressed) {
             map_idx = (map_idx + 1) % OFFICIAL_MAP_ROTATION.len;
             const next_map_path = OFFICIAL_MAP_ROTATION[map_idx];
@@ -566,12 +621,12 @@ pub fn main(init: std.process.Init) !void {
                     map_data = new_map;
                     map_arg = next_map_path;
                     sim = try logic.GameLogic.init(allocator, &reg, &map_data);
-                    try sim.startSkirmish(p1_faction, if (p1_faction == .usa) .china else .usa);
+                    try sim.startSkirmishWithGenerals(p1_general, p2_general);
                     try uploadTerrainToGpu(allocator, &renderer, &cache, &map_data, &terrain_gpu);
                     minimap_tex_id = cache.buildMinimapTexture(&map_data);
                     cache.updateFogTexture(fog_tex_id, &sim.fog_grid);
                     if (map_data.start_positions[0]) |p1s| {
-                        cam.target = .{ .x = p1s.x, .y = p1s.y, .z = map_data.sampleHeight(p1s.x, p1s.y) };
+                        cam.snapTo(.{ .x = p1s.x, .y = p1s.y, .z = map_data.sampleHeight(p1s.x, p1s.y) });
                     }
                 } else |_| {}
             } else |_| {}
@@ -604,7 +659,7 @@ pub fn main(init: std.process.Init) !void {
         }
 
         // Quick production hotkeys (Q/E/Z/C train real INI faction units; Shift queues 5x!)
-        const roster = logic.rosterForFaction(p1_faction);
+        const roster = logic.rosterForFaction(p1_general.baseFaction());
         const train_names = [4][]const u8{ roster.infantry_basic, roster.vehicle_light, roster.vehicle_mbt, roster.vehicle_heavy };
         const build_names = [4][]const u8{ roster.power, roster.supply, roster.barracks, roster.war_factory };
 
@@ -647,7 +702,7 @@ pub fn main(init: std.process.Init) !void {
                     show_pause_menu = false;
                     paused = false;
                 } else if (my >= pm_y + 104 and my <= pm_y + 142) {
-                    try sim.startSkirmish(p1_faction, if (p1_faction == .usa) .china else .usa);
+                    try sim.startSkirmishWithGenerals(p1_general, p2_general);
                     cache.updateFogTexture(fog_tex_id, &sim.fog_grid);
                     show_pause_menu = false;
                     paused = false;
@@ -723,8 +778,7 @@ pub fn main(init: std.process.Init) !void {
         if (on_minimap and win.mouse_left_down) {
             const nx = (mx - mm_x) / mm_sz;
             const ny = 1.0 - (my - mm_y) / mm_sz;
-            cam.target.x = nx * map_data.worldWidth();
-            cam.target.y = ny * map_data.worldHeight();
+            cam.focusOn(nx * map_data.worldWidth(), ny * map_data.worldHeight());
         } else if (my < vh - hud_h and pending_build_slot == null) {
             if (win.mouse_left_double_clicked) {
                 if (cam.screenToGround(mx, my, vw, vh, cam.target.z)) |gp| {
@@ -796,26 +850,35 @@ pub fn main(init: std.process.Init) !void {
                 }
             }
 
-            // Right-click orders: Attack Enemy / Garrison Civilian Building / Move / Attack-Move / Patrol
+            // Right-click orders: Capture Tech Oil Derrick / Attack Enemy / Garrison Civilian Building / Move / Attack-Move / Patrol
             if (win.mouse_right_clicked) {
                 if (cam.screenToGround(mx, my, vw, vh, cam.target.z)) |gp| {
                     var enemy_id: u32 = 0;
                     var garrison_bld_id: u32 = 0;
+                    var capture_bld_id: u32 = 0;
                     var best_d2: f32 = 55.0 * 55.0;
                     for (sim.objects.items) |o| {
                         if (!o.alive) continue;
+                        if (o.owner != 0 and o.cloaked) continue;
                         const d2 = (o.pos.x - gp.x) * (o.pos.x - gp.x) + (o.pos.y - gp.y) * (o.pos.y - gp.y);
                         if (d2 >= best_d2) continue;
-                        if (o.owner < logic.MAX_PLAYERS and o.owner != 0) {
+                        if (logic.GameLogic.isCapturableTech(o.template) and o.owner != 0) {
+                            best_d2 = d2;
+                            capture_bld_id = o.id;
+                            enemy_id = 0;
+                            garrison_bld_id = 0;
+                        } else if (o.owner < logic.MAX_PLAYERS and o.owner != 0) {
                             best_d2 = d2;
                             enemy_id = o.id;
                             garrison_bld_id = 0;
+                            capture_bld_id = 0;
                         } else if ((o.template.is_garrisonable and (o.owner == logic.NEUTRAL_SLOT or o.owner == 0)) or
                             (o.owner == 0 and std.mem.indexOf(u8, o.template.name, "Tunnel") != null))
                         {
                             best_d2 = d2;
                             garrison_bld_id = o.id;
                             enemy_id = 0;
+                            capture_bld_id = 0;
                         }
                     }
 
@@ -826,7 +889,9 @@ pub fn main(init: std.process.Init) !void {
                             sim.pushCommand(.{ .slot = 0, .kind = .set_rally, .unit_id = o.id, .pos = .{ .x = gp.x, .y = gp.y } });
                             continue;
                         }
-                        if (garrison_bld_id != 0) {
+                        if (capture_bld_id != 0 and o.template.is_infantry) {
+                            sim.pushCommand(.{ .slot = 0, .kind = .capture_building, .unit_id = o.id, .target_id = capture_bld_id });
+                        } else if (garrison_bld_id != 0) {
                             sim.pushCommand(.{ .slot = 0, .kind = .garrison_building, .unit_id = o.id, .target_id = garrison_bld_id });
                         } else {
                             const ord: logic.CommandKind = if (enemy_id != 0)
@@ -857,6 +922,7 @@ pub fn main(init: std.process.Init) !void {
         // Fixed 30 Hz GameLogic tick (decoupled from render framerate, scaled by game_speed 1x-3x!)
         const frame_dt: f32 = 1.0 / 60.0;
         anim_time += frame_dt;
+        if (toast_timer > 0.0) toast_timer = @max(0.0, toast_timer - frame_dt);
         if (!paused) {
             sim_accum += frame_dt * @as(f32, @floatFromInt(game_speed));
             while (sim_accum >= logic.LOGIC_DT) {
@@ -926,25 +992,58 @@ pub fn main(init: std.process.Init) !void {
         }
         const interp_alpha = std.math.clamp(sim_accum / logic.LOGIC_DT, 0.0, 1.0);
 
-        // Begin Metal 3D Frame
+        // Begin Metal 3D Frame (Pass 1: Real 2048x2048 Directional Sun Shadow Map -> Pass 2: Main 3D Color + 3x3 PCF Shadows!)
         if (gfx.metal3d_begin_frame(&renderer, win.ns_window, 0.55, 0.64, 0.74)) {
             const vp_mat = cam.viewProj(vw, vh);
             const vp_flat: [16]f32 = @bitCast(vp_mat.cols);
             const eye = cam.eyePosition();
-            const sun = map_data.lighting.direction.normalize();
+            const sun_raw = map_data.lighting.direction.normalize();
+            const sun_vec = (sage.math.Vec3{ .x = -sun_raw.x, .y = -sun_raw.y, .z = @abs(sun_raw.z) + 0.35 }).normalize();
             gfx.metal3d_set_frame_camera(
                 &vp_flat,
                 eye.x, eye.y, eye.z,
-                -sun.x, -sun.y, @abs(sun.z) + 0.35,
+                sun_vec.x, sun_vec.y, sun_vec.z,
                 @max(0.75, map_data.lighting.diffuse.x), @max(0.72, map_data.lighting.diffuse.y), @max(0.65, map_data.lighting.diffuse.z),
                 @max(0.36, map_data.lighting.ambient.x), @max(0.36, map_data.lighting.ambient.y), @max(0.34, map_data.lighting.ambient.z),
             );
 
+            // Pass 1: Real 2048x2048 Depth32Float Directional Sun Shadow Pass centered on the active battlefield
+            const light_eye = cam.target.add(sun_vec.scale(950.0));
+            const light_up = if (@abs(sun_vec.z) > 0.95) sage.math.Vec3{ .x = 0, .y = 1, .z = 0 } else sage.math.Vec3.unit_z;
+            const light_vp = sage.math.Mat4.orthoMetal(-680.0, 680.0, -680.0, 680.0, 50.0, 2200.0)
+                .mul(sage.math.Mat4.lookAt(light_eye, cam.target, light_up));
+            const light_vp_flat: [16]f32 = @bitCast(light_vp.cols);
+            gfx.metal3d_begin_shadow_pass(&renderer, &light_vp_flat);
+            for (sim.objects.items) |o| {
+                if (!o.alive and !o.is_rubble) continue;
+                if (o.owner < logic.MAX_PLAYERS and o.owner != 0 and (o.cloaked or !sim.isVisibleToPlayer0(o.pos.x, o.pos.y))) continue;
+                const draw_pos = o.prev_pos.lerp(o.pos, interp_alpha);
+                const cdx = draw_pos.x - cam.target.x;
+                const cdy = draw_pos.y - cam.target.y;
+                if (cdx * cdx + cdy * cdy > 760.0 * 760.0) continue;
+                const model_name = if (o.is_rubble and o.template.rubble_model.len > 0)
+                    o.template.rubble_model
+                else if (o.hp < o.max_hp * 0.50 and o.template.damaged_model.len > 0)
+                    o.template.damaged_model
+                else
+                    o.template.primary_model;
+                if (model_name.len == 0) continue;
+                const gm = cache.getModel(model_name) orelse cache.getModel(o.template.primary_model) orelse continue;
+                const build_scale: f32 = if (o.is_gla_hole)
+                    0.30
+                else if (o.under_construction)
+                    (0.35 + 0.65 * o.build_progress)
+                else
+                    1.0;
+                cache.drawModelShadow(gm, draw_pos, o.yaw, o.turret_yaw - o.yaw, build_scale, anim_time);
+            }
+            gfx.metal3d_end_shadow_pass(&renderer, 0.55, 0.64, 0.74);
+
             gfx.metal3d_set_frame_fog(fog_tex_id, map_data.worldWidth(), map_data.worldHeight(), sim.fog_enabled, anim_time);
 
-            // 1. Render Real 3D Heightmap Terrain with real .dds/.tga texture batches + live GPU Fog/Shroud!
+            // 1. Render Real 3D Heightmap Terrain with real .dds/.tga texture batches + live GPU Fog/Shroud + 3x3 PCF Shadows!
             for (terrain_gpu.items) |tb| {
-                gfx.metal3d_draw_mesh(&renderer, tb.mesh_id, tb.tex_id, &identity_mat, true, 1, 1, 1, 0, 0, 0, 0, 0);
+                gfx.metal3d_draw_mesh(&renderer, tb.mesh_id, tb.tex_id, &identity_mat, true, 1, 1, 1, 0, 0, 0, 0, 0, 1.0);
             }
 
             // 1b. Render Blast Scorch Craters on Terrain
@@ -970,11 +1069,11 @@ pub fn main(init: std.process.Init) !void {
                 }
             }
 
-            // 3. Render Real 3D .W3D Models (with Damaged/Rubble states, Ground Contact Shadows, Turrets, Rotors & Recoil!)
+            // 3. Render Real 3D .W3D Models (with Damaged/Rubble states, Stealth Translucent Cloaking, Real Sun Shadows, Turrets, Rotors & Recoil!)
             for (sim.objects.items) |o| {
                 if (!o.alive and !o.is_rubble) continue;
-                // Hide fogged enemy units when Fog of War is enabled
-                if (o.owner < logic.MAX_PLAYERS and o.owner != 0 and !sim.isVisibleToPlayer0(o.pos.x, o.pos.y)) continue;
+                // Hide fogged or cloaked enemy units when Fog of War / Stealth is active
+                if (o.owner < logic.MAX_PLAYERS and o.owner != 0 and (o.cloaked or !sim.isVisibleToPlayer0(o.pos.x, o.pos.y))) continue;
 
                 const draw_pos = o.prev_pos.lerp(o.pos, interp_alpha);
                 const cdx = draw_pos.x - cam.target.x;
@@ -1007,8 +1106,14 @@ pub fn main(init: std.process.Init) !void {
 
                 // Soft grounded contact shadow disc underneath every 3D unit & structure
                 const ground_pos = sage.math.Vec3{ .x = draw_pos.x, .y = draw_pos.y, .z = map_data.sampleHeight(draw_pos.x, draw_pos.y) };
-                push3DDisc(ground_pos, @max(8.0, gm.radius * 0.92 * build_scale), .{ 0.02, 0.02, 0.03, 0.36 });
+                if (!o.cloaked) {
+                    push3DDisc(ground_pos, @max(8.0, gm.radius * 0.92 * build_scale), .{ 0.02, 0.02, 0.03, 0.30 });
+                }
+                if (o.owner == logic.NEUTRAL_SLOT and logic.GameLogic.isCapturableTech(o.template)) {
+                    push3DRing(ground_pos, @max(18.0, gm.radius * 1.15), 2.2, .{ 0.98, 0.80, 0.22, 0.72 });
+                }
 
+                const alpha_mult: f32 = if (o.cloaked) 0.42 else 1.0;
                 cache.drawModel(
                     gm,
                     draw_pos,
@@ -1020,6 +1125,7 @@ pub fn main(init: std.process.Init) !void {
                     flash_blend,
                     anim_time,
                     recoil,
+                    alpha_mult,
                 );
 
                 if (o.alive) {
@@ -1079,6 +1185,7 @@ pub fn main(init: std.process.Init) !void {
                                     0.45,
                                     anim_time,
                                     0,
+                                    0.62,
                                 );
                             }
                         }
@@ -1116,10 +1223,10 @@ pub fn main(init: std.process.Init) !void {
 
             // 5. Render Authentic Generals Top Bar + Bottom Control Bar (w/ Real HD Cameos & Shaded Radar Minimap!)
             gfx.metal3d_push_hud_rect(0, 0, vw, 30, 0.05, 0.07, 0.10, 0.88);
-            var top_buf: [220]u8 = undefined;
+            var top_buf: [240]u8 = undefined;
             const p0 = sim.players[0];
-            const top_str = std.fmt.bufPrint(&top_buf, "GENERALS ZH  |  {s}  |  CASH ${d}  |  PWR {d}/{d}  |  RANK {d}  |  KILLS {d}  |  {d}X  |  FOG:{s}  |  [?] HELP", .{
-                p0.faction.displayName(),
+            const top_str = std.fmt.bufPrint(&top_buf, "{s}  |  CASH ${d}  |  PWR {d}/{d}  |  RANK {d}  |  KILLS {d}  |  {d}X  |  FOG:{s}  |  [?] HELP", .{
+                p0.general.displayName(),
                 p0.cash,
                 p0.power_produced,
                 p0.power_consumed,
@@ -1128,7 +1235,13 @@ pub fn main(init: std.process.Init) !void {
                 game_speed,
                 if (sim.fog_enabled) "ON" else "OFF",
             }) catch "GENERALS ZERO HOUR";
-            drawHudText(14, 9, 2.0, top_str, 0.96, 0.84, 0.38, 1.0);
+            drawHudText(14, 9, 1.9, top_str, 0.96, 0.84, 0.38, 1.0);
+            if (toast_timer > 0.0 and toast_len > 0) {
+                const tw = @max(220.0, @as(f32, @floatFromInt(toast_len)) * 11.5 + 32.0);
+                gfx.metal3d_push_hud_rect(vw * 0.5 - tw * 0.5, 40, tw, 34, 0.06, 0.09, 0.13, 0.92);
+                gfx.metal3d_push_hud_rect(vw * 0.5 - tw * 0.5, 40, tw, 2, 0.30, 0.90, 0.50, 0.95);
+                drawHudText(vw * 0.5 - tw * 0.5 + 16, 50, 1.8, toast_buf[0..toast_len], 0.96, 0.94, 0.72, 1.0);
+            }
 
             // Bottom Control Bar backing
             gfx.metal3d_push_hud_rect(0, vh - hud_h, vw, hud_h, 0.06, 0.08, 0.11, 0.92);
@@ -1148,7 +1261,7 @@ pub fn main(init: std.process.Init) !void {
             const inv_mh = mm_sz / @max(1.0, map_data.worldHeight());
             for (sim.objects.items) |o| {
                 if (!o.alive or o.owner >= logic.MAX_PLAYERS) continue;
-                if (o.owner != 0 and !sim.isVisibleToPlayer0(o.pos.x, o.pos.y)) continue;
+                if (o.owner != 0 and (o.cloaked or !sim.isVisibleToPlayer0(o.pos.x, o.pos.y))) continue;
                 const dot_x = mm_x + o.pos.x * inv_mw;
                 const dot_y = mm_y + (mm_sz - o.pos.y * inv_mh);
                 const hc = sim.players[o.owner].faction.houseColor(o.owner);
@@ -1235,7 +1348,7 @@ pub fn main(init: std.process.Init) !void {
                         drawHudText(insp_x + tx_off, btn_y_row1 + 66, 1.4, "[R] REPAIR/RETREAT  [DEL] SELL  [K] HOLD  [T] SCATTER  [U] UNLOAD", 0.65, 0.75, 0.84, 0.90);
                     }
                 } else {
-                    drawHudText(insp_x + 12, btn_y_row1 + 12, 1.6, "F1:USA  F2:CHINA  F3:GLA  F4:NEXT MAP  TAB:ARMY", 0.82, 0.88, 0.94, 0.95);
+                    drawHudText(insp_x + 12, btn_y_row1 + 12, 1.5, "F1/F2/F3:CYCLE 12 GENERALS  F4:MAP  Y:DOZER  O:SAVE REPLAY", 0.82, 0.88, 0.94, 0.95);
                     drawHudText(insp_x + 12, btn_y_row1 + 38, 1.4, "WASD/EDGE:PAN  SCROLL:ZOOM  MMB:ORBIT  SPACE:ALERT  F:FOG", 0.68, 0.76, 0.84, 0.90);
                     var cbuf: [140]u8 = undefined;
                     const spy_s = p0.spy_cooldown_frames / logic.LOGIC_HZ;
@@ -1255,18 +1368,18 @@ pub fn main(init: std.process.Init) !void {
                 drawHudText(vw * 0.5 - 296, vh * 0.18 + 90, 1.6, "SELECT:  LMB / DRAG BOX / DOUBLE-CLICK TYPE / TAB ARMY / CTRL+1-9 GROUPS", 0.88, 0.92, 0.96, 1.0);
                 drawHudText(vw * 0.5 - 296, vh * 0.18 + 124, 1.6, "ORDERS:  RMB MOVE/ATK/GARRISON  |  G ATK-MOVE  |  J PATROL  |  K HOLD  |  T SCATTER", 0.88, 0.92, 0.96, 1.0);
                 drawHudText(vw * 0.5 - 296, vh * 0.18 + 158, 1.6, "BASE:    Q/E/Z/C TRAIN (SHIFT=5X, RMB=CANCEL)  |  R REPAIR/RETREAT  |  DEL SELL", 0.88, 0.92, 0.96, 1.0);
-                drawHudText(vw * 0.5 - 296, vh * 0.18 + 192, 1.6, "POWERS:  B SUPERWEAPON STRIKE  |  U UNLOAD GARRISON  |  F FOG OF WAR  |  M MUTE", 0.88, 0.92, 0.96, 1.0);
-                drawHudText(vw * 0.5 - 296, vh * 0.18 + 226, 1.6, "MATCH:   F1 USA  |  F2 CHINA  |  F3 GLA  |  F4 SWITCH OFFICIAL ZERO HOUR MAP", 0.88, 0.92, 0.96, 1.0);
-                drawHudText(vw * 0.5 - 296, vh * 0.18 + 264, 1.6, "INTEL:   I SCOREBOARD  |  P PAUSE  |  ESC QUIT", 0.72, 0.84, 0.94, 1.0);
+                drawHudText(vw * 0.5 - 296, vh * 0.18 + 192, 1.6, "POWERS:  V SPY SAT  |  N REPAIR  |  B SUPERWEAPON  |  U UNLOAD  |  F FOG  |  M MUTE", 0.88, 0.92, 0.96, 1.0);
+                drawHudText(vw * 0.5 - 296, vh * 0.18 + 226, 1.6, "MATCH:   F1/F2/F3 CYCLE 12 GENERALS  |  F4 SWITCH MAP  |  Y IDLE WORKER  |  O SAVE .REP", 0.88, 0.92, 0.96, 1.0);
+                drawHudText(vw * 0.5 - 296, vh * 0.18 + 264, 1.6, "INTEL:   I SCOREBOARD  |  L SPEED 1X-3X  |  P PAUSE  |  ESC MENU", 0.72, 0.84, 0.94, 1.0);
             } else if (show_intel) {
                 gfx.metal3d_push_hud_rect(vw * 0.5 - 270, vh * 0.22, 540, 210, 0.05, 0.07, 0.10, 0.94);
                 gfx.metal3d_push_hud_rect(vw * 0.5 - 270, vh * 0.22, 540, 3, 0.35, 0.78, 0.98, 1.0);
                 drawHudText(vw * 0.5 - 246, vh * 0.22 + 18, 2.2, "BATTLEFIELD INTEL (I TO CLOSE)", 0.96, 0.84, 0.38, 1.0);
                 var s0buf: [128]u8 = undefined;
                 var s1buf: [128]u8 = undefined;
-                const l0 = std.fmt.bufPrint(&s0buf, "YOU ({s}):  CASH ${d}  KILLS {d}  LOSSES {d}  RANK {d}", .{ p0.faction.displayName(), p0.cash, p0.kills, p0.losses, p0.generals_rank }) catch "";
+                const l0 = std.fmt.bufPrint(&s0buf, "YOU ({s}):  CASH ${d}  KILLS {d}  LOSSES {d}  RANK {d}", .{ p0.general.displayName(), p0.cash, p0.kills, p0.losses, p0.generals_rank }) catch "";
                 const p1 = sim.players[1];
-                const l1 = std.fmt.bufPrint(&s1buf, "AI  ({s}):  CASH ${d}  KILLS {d}  LOSSES {d}  RANK {d}", .{ p1.faction.displayName(), p1.cash, p1.kills, p1.losses, p1.generals_rank }) catch "";
+                const l1 = std.fmt.bufPrint(&s1buf, "AI  ({s}):  CASH ${d}  KILLS {d}  LOSSES {d}  RANK {d}", .{ p1.general.displayName(), p1.cash, p1.kills, p1.losses, p1.generals_rank }) catch "";
                 drawHudText(vw * 0.5 - 246, vh * 0.22 + 64, 1.7, l0, 0.45, 0.78, 1.0, 1.0);
                 drawHudText(vw * 0.5 - 246, vh * 0.22 + 102, 1.7, l1, 0.98, 0.45, 0.42, 1.0);
                 var cbuf: [128]u8 = undefined;

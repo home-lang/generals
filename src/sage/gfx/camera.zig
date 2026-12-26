@@ -6,18 +6,42 @@ const std = @import("std");
 const math = @import("../math.zig");
 
 pub const RtsCamera = struct {
-    /// Ground look-at target in SAGE world coordinates.
+    /// Ground look-at target in SAGE world coordinates (smoothly damped toward desired_target).
     target: math.Vec3 = .{ .x = 1500, .y = 1500, .z = 10 },
+    desired_target: math.Vec3 = .{ .x = 1500, .y = 1500, .z = 10 },
     /// Height above terrain target (GameData.ini CameraHeight default ~285-310).
     height: f32 = 310.0,
+    desired_height: f32 = 310.0,
     min_height: f32 = 120.0,
     max_height: f32 = 620.0,
     /// Pitch angle in degrees from horizontal (GameData.ini ~33.5 - 37.5 deg -> camera looks down at ~52 deg).
     pitch_deg: f32 = 52.0,
     /// Yaw angle in radians (0 = looking north along +Y).
     yaw_rad: f32 = 0.0,
+    desired_yaw: f32 = 0.0,
     /// Base vertical FOV at 4:3 (45 deg), compensated automatically for 16:9 / 16:10 / ultrawide.
     base_fov_deg: f32 = 42.0,
+
+    pub fn snapTo(self: *RtsCamera, pos: math.Vec3) void {
+        self.target = pos;
+        self.desired_target = pos;
+        self.desired_height = self.height;
+        self.desired_yaw = self.yaw_rad;
+    }
+
+    pub fn focusOn(self: *RtsCamera, wx: f32, wy: f32) void {
+        self.desired_target.x = wx;
+        self.desired_target.y = wy;
+    }
+
+    /// Smooth frame-rate-independent exponential damping for silky RTS pan, zoom, and orbit.
+    pub fn updateDamping(self: *RtsCamera, dt: f32) void {
+        const k = 1.0 - @exp(-14.0 * dt);
+        self.target.x += (self.desired_target.x - self.target.x) * k;
+        self.target.y += (self.desired_target.y - self.target.y) * k;
+        self.height += (self.desired_height - self.height) * k;
+        self.yaw_rad += (self.desired_yaw - self.yaw_rad) * k;
+    }
 
     pub fn eyePosition(self: *const RtsCamera) math.Vec3 {
         const pitch_rad = self.pitch_deg * (std.math.pi / 180.0);
@@ -54,16 +78,16 @@ pub const RtsCamera = struct {
         const speed_scale = self.height / 310.0;
         const dx = (cos_y * right_delta + sin_y * forward_delta) * speed_scale;
         const dy = (-sin_y * right_delta + cos_y * forward_delta) * speed_scale;
-        self.target.x = std.math.clamp(self.target.x + dx, min_xy, max_x);
-        self.target.y = std.math.clamp(self.target.y + dy, min_xy, max_y);
+        self.desired_target.x = std.math.clamp(self.desired_target.x + dx, min_xy, max_x);
+        self.desired_target.y = std.math.clamp(self.desired_target.y + dy, min_xy, max_y);
     }
 
     pub fn zoom(self: *RtsCamera, delta: f32) void {
-        self.height = std.math.clamp(self.height + delta, self.min_height, self.max_height);
+        self.desired_height = std.math.clamp(self.desired_height + delta, self.min_height, self.max_height);
     }
 
     pub fn orbit(self: *RtsCamera, yaw_delta: f32) void {
-        self.yaw_rad += yaw_delta;
+        self.desired_yaw += yaw_delta;
     }
 
     /// Unprojects a screen pixel (sx, sy) to an approximate world ground intersection at plane z = ground_z.
