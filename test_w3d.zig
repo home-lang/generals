@@ -200,7 +200,7 @@ fn parseMesh(allocator: std.mem.Allocator, data: []const u8) !W3DMesh {
 
 fn createTestW3D(allocator: std.mem.Allocator) ![]u8 {
     // Create a simple cube mesh in W3D format
-    var data = std.ArrayListUnmanaged(u8){ .items = &.{}, .capacity = 0 };
+    var data: std.ArrayListUnmanaged(u8) = .empty;
     errdefer data.deinit(allocator);
 
     // Mesh chunk

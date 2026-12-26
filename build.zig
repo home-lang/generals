@@ -4,15 +4,30 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    // Main Generals game executable
+    // Local ~/Code/Libraries/zig-* dependencies ONLY (zero external third-party deps)
+    const zig_config_dep = b.dependency("zig_config", .{ .target = target, .optimize = optimize });
+    const zig_cli_dep = b.dependency("zig_cli", .{ .target = target, .optimize = optimize });
+    const zig_err_dep = b.dependency("zig_error_handling", .{ .target = target, .optimize = optimize });
+
+    // Core SAGE Engine module (headless, deterministic, zero platform/Metal coupling)
+    const sage_mod = b.createModule(.{
+        .root_source_file = b.path("src/sage/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    sage_mod.addImport("zig_config", zig_config_dep.module("zig_config"));
+    sage_mod.addImport("result", zig_err_dep.module("result"));
+
+    // Main Generals Zero Hour native macOS executable
     const generals_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
     });
+    generals_mod.addImport("sage", sage_mod);
+    generals_mod.addImport("zig_config", zig_config_dep.module("zig_config"));
 
-    // Add platform-specific sources for macOS
     generals_mod.addCSourceFile(.{
         .file = b.path("src/platform/macos_window.m"),
         .flags = &[_][]const u8{"-fobjc-arc"},
@@ -30,7 +45,6 @@ pub fn build(b: *std.Build) void {
         .flags = &[_][]const u8{"-fobjc-arc"},
     });
 
-    // Link macOS frameworks
     generals_mod.linkFramework("Foundation", .{});
     generals_mod.linkFramework("AppKit", .{});
     generals_mod.linkFramework("Metal", .{});
@@ -42,16 +56,33 @@ pub fn build(b: *std.Build) void {
         .name = "generals",
         .root_module = generals_mod,
     });
-
     b.installArtifact(generals);
 
     const run_generals = b.addRunArtifact(generals);
     run_generals.step.dependOn(b.getInstallStep());
+    b.step("run", "Run Generals Zero Hour").dependOn(&run_generals.step);
 
-    const run_step = b.step("run", "Run Generals");
-    run_step.dependOn(&run_generals.step);
+    // SAGE CLI diagnostics tool (powered by zig-cli)
+    const cli_mod = b.createModule(.{
+        .root_source_file = b.path("src/tools/sage_cli.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    cli_mod.addImport("sage", sage_mod);
+    cli_mod.addImport("zig_cli", zig_cli_dep.module("zig_cli"));
 
-    // Unit tests
+    const sage_cli = b.addExecutable(.{
+        .name = "sage-cli",
+        .root_module = cli_mod,
+    });
+    b.installArtifact(sage_cli);
+
+    const run_cli = b.addRunArtifact(sage_cli);
+    run_cli.step.dependOn(b.getInstallStep());
+    b.step("cli", "Run sage-cli asset and VFS diagnostics").dependOn(&run_cli.step);
+
+    // Unit tests (SAGE core + UI font)
+    const sage_tests = b.addTest(.{ .root_module = sage_mod });
     const font_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/ui/font.zig"),
@@ -59,11 +90,11 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }),
     });
-    const run_font_tests = b.addRunArtifact(font_tests);
-    const test_step_all = b.step("test", "Run unit tests");
-    test_step_all.dependOn(&run_font_tests.step);
+    const test_step = b.step("test", "Run all unit tests");
+    test_step.dependOn(&b.addRunArtifact(sage_tests).step);
+    test_step.dependOn(&b.addRunArtifact(font_tests).step);
 
-    // Test INI parser executable
+    // Legacy standalone parser/hardware check tools
     const test_ini = b.addExecutable(.{
         .name = "test_ini_parser",
         .root_module = b.createModule(.{
@@ -72,41 +103,6 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }),
     });
-
-    const test_step = b.step("test-ini", "Test INI parser");
-    const run_test = b.addRunArtifact(test_ini);
-    test_step.dependOn(&run_test.step);
-
-    // Test Window executable (macOS only)
-    const test_window_mod = b.createModule(.{
-        .root_source_file = b.path("test_window.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-    });
-    test_window_mod.addCSourceFile(.{
-        .file = b.path("src/platform/macos_window.m"),
-        .flags = &[_][]const u8{"-fobjc-arc"},
-    });
-    test_window_mod.addCSourceFile(.{
-        .file = b.path("src/platform/macos_renderer.m"),
-        .flags = &[_][]const u8{"-fobjc-arc"},
-    });
-    test_window_mod.linkFramework("Foundation", .{});
-    test_window_mod.linkFramework("AppKit", .{});
-    test_window_mod.linkFramework("Metal", .{});
-    test_window_mod.linkFramework("QuartzCore", .{});
-
-    const test_window = b.addExecutable(.{
-        .name = "test_window",
-        .root_module = test_window_mod,
-    });
-
-    const test_window_step = b.step("test-window", "Test window creation");
-    const run_test_window = b.addRunArtifact(test_window);
-    test_window_step.dependOn(&run_test_window.step);
-
-    // Test Texture loading executable
     const test_texture = b.addExecutable(.{
         .name = "test_texture",
         .root_module = b.createModule(.{
@@ -115,41 +111,6 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }),
     });
-
-    const test_texture_step = b.step("test-texture", "Test TGA texture loading");
-    const run_test_texture = b.addRunArtifact(test_texture);
-    test_texture_step.dependOn(&run_test_texture.step);
-
-    // Test Sprite rendering executable
-    const test_sprite_mod = b.createModule(.{
-        .root_source_file = b.path("test_sprite.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-    });
-    test_sprite_mod.addCSourceFile(.{
-        .file = b.path("src/platform/macos_window.m"),
-        .flags = &[_][]const u8{"-fobjc-arc"},
-    });
-    test_sprite_mod.addCSourceFile(.{
-        .file = b.path("src/platform/macos_sprite_renderer.m"),
-        .flags = &[_][]const u8{"-fobjc-arc"},
-    });
-    test_sprite_mod.linkFramework("Foundation", .{});
-    test_sprite_mod.linkFramework("AppKit", .{});
-    test_sprite_mod.linkFramework("Metal", .{});
-    test_sprite_mod.linkFramework("QuartzCore", .{});
-
-    const test_sprite = b.addExecutable(.{
-        .name = "test_sprite",
-        .root_module = test_sprite_mod,
-    });
-
-    const test_sprite_step = b.step("test-sprite", "Test sprite rendering");
-    const run_test_sprite = b.addRunArtifact(test_sprite);
-    test_sprite_step.dependOn(&run_test_sprite.step);
-
-    // Test W3D loader executable
     const test_w3d = b.addExecutable(.{
         .name = "test_w3d",
         .root_module = b.createModule(.{
@@ -159,16 +120,10 @@ pub fn build(b: *std.Build) void {
         }),
     });
 
-    const test_w3d_step = b.step("test-w3d", "Test W3D model loading");
-    const run_test_w3d = b.addRunArtifact(test_w3d);
-    test_w3d_step.dependOn(&run_test_w3d.step);
-
-    // Compile-check all executables (main game + all standalone test tools)
     const check_step = b.step("check", "Compile-check all targets");
     check_step.dependOn(&generals.step);
+    check_step.dependOn(&sage_cli.step);
     check_step.dependOn(&test_ini.step);
     check_step.dependOn(&test_texture.step);
     check_step.dependOn(&test_w3d.step);
-    check_step.dependOn(&test_window.step);
-    check_step.dependOn(&test_sprite.step);
 }

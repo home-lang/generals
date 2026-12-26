@@ -1,0 +1,232 @@
+// SAGE CLI Tooling (powered by ~/Code/Libraries/zig-cli & zig-error-handling)
+// Subcommands:
+//   sage-cli status [--data-dir <dir>]      Auto-detect and mount Zero Hour .big archives & print asset breakdown
+//   sage-cli inspect-big <file.big> [--filter <str>]  List entries inside any .big archive
+//   sage-cli read <vfs-path> [--data-dir <dir>]       Extract/preview a file from mounted .big archives
+
+const std = @import("std");
+const cli = @import("zig_cli");
+const sage = @import("sage");
+
+var g_io: std.Io = undefined;
+var g_home: ?[]const u8 = null;
+var g_env_data_dir: ?[]const u8 = null;
+var g_environ: ?*const std.process.Environ.Map = null;
+
+fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
+    if (needle.len == 0) return true;
+    if (needle.len > haystack.len) return false;
+    var i: usize = 0;
+    while (i + needle.len <= haystack.len) : (i += 1) {
+        if (std.ascii.eqlIgnoreCase(haystack[i .. i + needle.len], needle)) return true;
+    }
+    return false;
+}
+
+fn printSetupHelp(out: anytype) !void {
+    try out.print(
+        \\No Zero Hour .big archives found.
+        \\
+        \\Easy setup options:
+        \\  1) Point at a downloaded .7z or folder:
+        \\       ./scripts/setup-data.sh ~/Downloads/ZHE_BIG100a
+        \\  2) Download official Steam Zero Hour .big files on macOS (per TheSuperHackers):
+        \\       ./scripts/setup-data.sh --steam YOUR_STEAM_USERNAME
+        \\  3) Pass --data-dir <folder> or export GENERALS_DATA_DIR=<folder>
+        \\
+    , .{});
+}
+
+fn statusAction(ctx: *cli.BaseCommand.ParseContext) !void {
+    var out_buf: [8192]u8 = undefined;
+    var fw = std.Io.File.stdout().writerStreaming(g_io, &out_buf);
+    const out = &fw.interface;
+
+    const allocator = ctx.allocator;
+    var loaded_cfg = sage.config.load(allocator, g_io, g_home, g_environ);
+    defer loaded_cfg.deinit();
+
+    var data_dirs: [1][]const u8 = undefined;
+    var data_dir_slice: []const []const u8 = &.{};
+    if (ctx.getOption("data-dir")) |d| {
+        if (d.len > 0) {
+            data_dirs[0] = d;
+            data_dir_slice = data_dirs[0..1];
+        }
+    }
+
+    var vfs = sage.vfs.Vfs.init(allocator, g_io);
+    defer vfs.deinit();
+
+    vfs.mountStandard(
+        .{ .data_dirs = data_dir_slice },
+        g_home,
+        g_env_data_dir,
+        if (loaded_cfg.config.data_dir.len > 0) loaded_cfg.config.data_dir else null,
+    ) catch |err| {
+        if (err == sage.vfs.fs.Error.NoBigArchivesFound) {
+            try printSetupHelp(out);
+            try out.flush();
+            return;
+        }
+        return err;
+    };
+
+    try out.print("=== C&C Generals: Zero Hour VFS Status ===\n", .{});
+    for (vfs.mounted_dirs.items) |d| {
+        try out.print("Data dir:   {s}\n", .{d});
+    }
+    try out.print("Archives:   {d} .big files mounted (zero-copy mmap)\n", .{vfs.stats.archives_mounted});
+    try out.print("Indexed:    {d} unique files (case-insensitive O(1) cache)\n", .{vfs.stats.total_files});
+    try out.print("  INI:      {d}\n", .{vfs.stats.ini_files});
+    try out.print("  W3D:      {d}\n", .{vfs.stats.w3d_files});
+    try out.print("  DDS:      {d}\n", .{vfs.stats.dds_files});
+    try out.print("  TGA:      {d}\n", .{vfs.stats.tga_files});
+    try out.print("  MAP:      {d}\n", .{vfs.stats.map_files});
+    try out.print("  WAV:      {d}\n", .{vfs.stats.wav_files});
+    try out.print("  MP3:      {d}\n", .{vfs.stats.mp3_files});
+    try out.print("  WND:      {d}\n", .{vfs.stats.wnd_files});
+    try out.print("  CSF/STR:  {d} / {d}\n", .{ vfs.stats.csf_files, vfs.stats.str_files });
+    try out.print("  Other:    {d}\n", .{vfs.stats.other_files});
+    try out.flush();
+}
+
+fn inspectBigAction(ctx: *cli.BaseCommand.ParseContext) !void {
+    var out_buf: [8192]u8 = undefined;
+    var fw = std.Io.File.stdout().writerStreaming(g_io, &out_buf);
+    const out = &fw.interface;
+
+    if (ctx.arguments.items.len == 0) {
+        try out.print("Usage: sage-cli inspect-big <path/to/archive.big> [--filter <substr>] [--limit <N>]\n", .{});
+        try out.flush();
+        return;
+    }
+
+    const filter = ctx.getOption("filter") orelse "";
+    const limit_str = ctx.getOption("limit") orelse "40";
+    const limit = std.fmt.parseInt(usize, limit_str, 10) catch 40;
+
+    var archive = try sage.vfs.BigArchive.openFile(ctx.allocator, g_io, ctx.arguments.items[0]);
+    defer archive.deinit();
+
+    try out.print("Archive: {s} ({s}, {d} bytes, {d} entries)\n", .{
+        ctx.arguments.items[0],
+        &archive.magic,
+        archive.archive_size,
+        archive.entries.len,
+    });
+
+    var shown: usize = 0;
+    for (archive.entries) |e| {
+        if (filter.len > 0 and !containsIgnoreCase(e.raw_path, filter)) continue;
+        if (shown < limit) {
+            try out.print("  {d:>10} B  {s}\n", .{ e.size, e.raw_path });
+        }
+        shown += 1;
+    }
+    if (shown > limit) {
+        try out.print("  ... ({d} more matching entries)\n", .{shown - limit});
+    }
+    try out.flush();
+}
+
+fn readAction(ctx: *cli.BaseCommand.ParseContext) !void {
+    var out_buf: [8192]u8 = undefined;
+    var fw = std.Io.File.stdout().writerStreaming(g_io, &out_buf);
+    const out = &fw.interface;
+
+    if (ctx.arguments.items.len == 0) {
+        try out.print("Usage: sage-cli read <vfs-path> [--data-dir <dir>] [--max-bytes <N>]\n", .{});
+        try out.flush();
+        return;
+    }
+
+    const allocator = ctx.allocator;
+    var loaded_cfg = sage.config.load(allocator, g_io, g_home, g_environ);
+    defer loaded_cfg.deinit();
+
+    var data_dirs: [1][]const u8 = undefined;
+    var data_dir_slice: []const []const u8 = &.{};
+    if (ctx.getOption("data-dir")) |d| {
+        if (d.len > 0) {
+            data_dirs[0] = d;
+            data_dir_slice = data_dirs[0..1];
+        }
+    }
+
+    var vfs = sage.vfs.Vfs.init(allocator, g_io);
+    defer vfs.deinit();
+    try vfs.mountStandard(
+        .{ .data_dirs = data_dir_slice },
+        g_home,
+        g_env_data_dir,
+        if (loaded_cfg.config.data_dir.len > 0) loaded_cfg.config.data_dir else null,
+    );
+
+    const bytes = try vfs.readAlloc(allocator, ctx.arguments.items[0]);
+    defer allocator.free(bytes);
+
+    const max_str = ctx.getOption("max-bytes") orelse "1200";
+    const max_bytes = std.fmt.parseInt(usize, max_str, 10) catch 1200;
+    const preview_len = @min(bytes.len, max_bytes);
+
+    try out.print("--- {s} ({d} bytes, showing {d}) ---\n", .{ ctx.arguments.items[0], bytes.len, preview_len });
+    try out.writeAll(bytes[0..preview_len]);
+    if (preview_len < bytes.len) {
+        try out.print("\n... ({d} more bytes)\n", .{bytes.len - preview_len});
+    }
+    try out.flush();
+}
+
+pub fn main(init: std.process.Init) !u8 {
+    const allocator = init.gpa;
+    g_io = init.io;
+    g_home = init.environ_map.get("HOME");
+    g_env_data_dir = init.environ_map.get("GENERALS_DATA_DIR");
+    g_environ = init.environ_map;
+
+    const root = try cli.BaseCommand.init(allocator, "sage-cli", "C&C Generals: Zero Hour SAGE asset & diagnostic CLI");
+    defer {
+        root.deinit();
+        allocator.destroy(root);
+    }
+
+    const status_cmd = try cli.BaseCommand.init(allocator, "status", "Auto-detect & mount Zero Hour .big archives and show asset inventory");
+    _ = try status_cmd.addOption(cli.Option.init("data-dir", "data-dir", "Path to folder containing Zero Hour .big archives", .string));
+    _ = status_cmd.setAction(statusAction);
+    _ = try root.addCommand(status_cmd);
+
+    const inspect_cmd = try cli.BaseCommand.init(allocator, "inspect-big", "Inspect entries inside a single .big archive");
+    _ = try inspect_cmd.addArgument(cli.Argument.init("archive", "Path to .big archive file", .string));
+    _ = try inspect_cmd.addOption(cli.Option.init("filter", "filter", "Case-insensitive substring filter", .string));
+    _ = try inspect_cmd.addOption(cli.Option.init("limit", "limit", "Max entries to display", .int).withDefault("40"));
+    _ = inspect_cmd.setAction(inspectBigAction);
+    _ = try root.addCommand(inspect_cmd);
+
+    const read_cmd = try cli.BaseCommand.init(allocator, "read", "Read and preview a file from the mounted .big VFS");
+    _ = try read_cmd.addArgument(cli.Argument.init("path", "Virtual path inside the mounted .big VFS", .string));
+    _ = try read_cmd.addOption(cli.Option.init("data-dir", "data-dir", "Path to folder containing Zero Hour .big archives", .string));
+    _ = try read_cmd.addOption(cli.Option.init("max-bytes", "max-bytes", "Max bytes to print", .int).withDefault("1200"));
+    _ = read_cmd.setAction(readAction);
+    _ = try root.addCommand(read_cmd);
+
+    _ = root.setAction(statusAction);
+
+    var args_list: std.ArrayList([]const u8) = .empty;
+    defer args_list.deinit(allocator);
+    var args_iter = std.process.Args.Iterator.init(init.minimal.args);
+    _ = args_iter.skip();
+    while (args_iter.next()) |arg| {
+        try args_list.append(allocator, arg);
+    }
+
+    var stdout_buf: [4096]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &stdout_buf);
+    var stderr_buf: [1024]u8 = undefined;
+    var stderr = std.Io.File.stderr().writerStreaming(init.io, &stderr_buf);
+    return cli.run(allocator, root, args_list.items, .{
+        .version = "0.1.0",
+        .stdout = &stdout.interface,
+        .stderr = &stderr.interface,
+    });
+}
