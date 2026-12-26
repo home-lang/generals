@@ -34,8 +34,10 @@ pub const audio = struct {
 pub const logic = struct {
     pub const pathfinder = @import("logic/pathfinder.zig");
     pub const engine = @import("logic/engine.zig");
+    pub const replay = @import("logic/replay.zig");
     pub const GameLogic = engine.GameLogic;
     pub const FactionKind = engine.FactionKind;
+    pub const GeneralKind = engine.GeneralKind;
 };
 pub const ui = struct {
     pub const wnd_parser = @import("ui/wnd_parser.zig");
@@ -58,6 +60,7 @@ test {
     _ = gfx.camera;
     _ = gfx.terrain_mesh;
     _ = logic.pathfinder;
+    _ = logic.replay;
     _ = ui.wnd_parser;
     _ = net.lockstep;
 }

@@ -533,8 +533,100 @@ fn simTestAction(ctx: *cli.BaseCommand.ParseContext) !void {
     });
     try out.print("LogicCRC Run A: 0x{x:0>16}\n", .{crc_a});
     try out.print("LogicCRC Run B: 0x{x:0>16} -> {s}\n", .{ crc_b, if (crc_match) "BIT-IDENTICAL PASS" else "DESYNC FAIL" });
+
+    // Also verify compact .rep binary replay serialization round-trip against the live CRC!
+    const rep_bytes = try sage.logic.replay.encodeAlloc(allocator, .{
+        .map_path = "Maps/BarrenBadlands/BarrenBadlands.map",
+        .p1_general = .usa_vanilla,
+        .p2_general = .china_vanilla,
+        .total_frames = sim_a.logic_frame,
+        .final_crc = crc_a,
+    }, sim_a.replay_log.items);
+    defer allocator.free(rep_bytes);
+    var rep_dec = try sage.logic.replay.decode(allocator, rep_bytes);
+    defer rep_dec.deinit();
+    var sim_rep = try sage.logic.GameLogic.init(allocator, &reg, &mdata);
+    defer sim_rep.deinit();
+    try sim_rep.startSkirmishWithGenerals(rep_dec.header.p1_general, rep_dec.header.p2_general);
+    var rci: usize = 0;
+    for (0..rep_dec.header.total_frames) |_| {
+        while (rci < rep_dec.commands.len and rep_dec.commands[rci].logic_frame == sim_rep.logic_frame) : (rci += 1) {
+            // Skip AI-recorded commands because stepSkirmishAI deterministically re-emits them!
+            if (rep_dec.commands[rci].slot == 0) {
+                sim_rep.pushCommand(rep_dec.commands[rci]);
+            }
+        }
+        sim_rep.step();
+    }
+    const crc_rep = sim_rep.computeLogicCRC();
+    const rep_match = (crc_rep == crc_a);
+    try out.print("Replay (.rep):  {d} bytes ({d} cmds) -> CRC 0x{x:0>16} -> {s}\n", .{
+        rep_bytes.len, rep_dec.commands.len, crc_rep, if (rep_match) "REPLAY BIT-IDENTICAL PASS" else "REPLAY DESYNC FAIL",
+    });
     try out.flush();
-    if (!crc_match) return error.DesyncDetected;
+    if (!crc_match or !rep_match) return error.DesyncDetected;
+}
+
+fn verifyReplayAction(ctx: *cli.BaseCommand.ParseContext) !void {
+    var out_buf: [8192]u8 = undefined;
+    var fw = std.Io.File.stdout().writerStreaming(g_io, &out_buf);
+    const out = &fw.interface;
+
+    if (ctx.arguments.items.len == 0) {
+        try out.print("Usage: sage-cli verify-replay <path/to/match.rep>\n", .{});
+        try out.flush();
+        return;
+    }
+
+    const allocator = ctx.allocator;
+    var rep = try sage.logic.replay.loadFromFile(allocator, g_io, ctx.arguments.items[0]);
+    defer rep.deinit();
+
+    var loaded_cfg = sage.config.load(allocator, g_io, g_home, g_environ);
+    defer loaded_cfg.deinit();
+
+    var vfs = sage.vfs.Vfs.init(allocator, g_io);
+    defer vfs.deinit();
+    try vfs.mountStandard(
+        .{},
+        g_home,
+        g_env_data_dir,
+        if (loaded_cfg.config.data_dir.len > 0) loaded_cfg.config.data_dir else null,
+    );
+
+    var reg = sage.ini.Registry.init(allocator);
+    defer reg.deinit();
+    try reg.loadFromVfs(allocator, &vfs);
+
+    const map_raw = try vfs.readBigSlice(rep.header.map_path);
+    var mdata = try sage.map.parse(allocator, map_raw);
+    defer mdata.deinit();
+
+    var sim = try sage.logic.GameLogic.init(allocator, &reg, &mdata);
+    defer sim.deinit();
+    try sim.startSkirmishWithGenerals(rep.header.p1_general, rep.header.p2_general);
+
+    var ci: usize = 0;
+    for (0..rep.header.total_frames) |_| {
+        while (ci < rep.commands.len and rep.commands[ci].logic_frame == sim.logic_frame) : (ci += 1) {
+            if (rep.commands[ci].slot == 0) {
+                sim.pushCommand(rep.commands[ci]);
+            }
+        }
+        sim.step();
+    }
+
+    const actual_crc = sim.computeLogicCRC();
+    const ok = (actual_crc == rep.header.final_crc);
+    try out.print("=== SAGE Replay Verification ===\n", .{});
+    try out.print("File:     {s}\n", .{ctx.arguments.items[0]});
+    try out.print("Map:      {s}\n", .{rep.header.map_path});
+    try out.print("Matchup:  {s} vs {s}\n", .{ rep.header.p1_general.displayName(), rep.header.p2_general.displayName() });
+    try out.print("Frames:   {d} ({d} recorded commands)\n", .{ rep.header.total_frames, rep.commands.len });
+    try out.print("Expected: 0x{x:0>16}\n", .{rep.header.final_crc});
+    try out.print("Actual:   0x{x:0>16} -> {s}\n", .{ actual_crc, if (ok) "BIT-IDENTICAL PASS" else "DESYNC FAIL" });
+    try out.flush();
+    if (!ok) return error.DesyncDetected;
 }
 
 pub fn main(init: std.process.Init) !u8 {
@@ -591,6 +683,11 @@ pub fn main(init: std.process.Init) !u8 {
     const sim_test_cmd = try cli.BaseCommand.init(allocator, "sim-test", "Run 900-frame dual-instance 30Hz deterministic lockstep CRC test & WND UI audit");
     _ = sim_test_cmd.setAction(simTestAction);
     _ = try root.addCommand(sim_test_cmd);
+
+    const verify_replay_cmd = try cli.BaseCommand.init(allocator, "verify-replay", "Headlessly replay a saved .rep file and assert bit-identical LogicCRC");
+    _ = try verify_replay_cmd.addArgument(cli.Argument.init("replay", "Path to .rep replay file", .string));
+    _ = verify_replay_cmd.setAction(verifyReplayAction);
+    _ = try root.addCommand(verify_replay_cmd);
 
     _ = root.setAction(statusAction);
 

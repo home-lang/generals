@@ -54,6 +54,86 @@ pub const FactionKind = enum(u8) {
     }
 };
 
+pub const GeneralKind = enum(u8) {
+    usa_vanilla = 0,
+    usa_airforce = 1,
+    usa_laser = 2,
+    usa_superweapon = 3,
+    china_vanilla = 4,
+    china_tank = 5,
+    china_infantry = 6,
+    china_nuke = 7,
+    gla_vanilla = 8,
+    gla_toxin = 9,
+    gla_stealth = 10,
+    gla_demo = 11,
+
+    pub fn fromBaseFaction(f: FactionKind) GeneralKind {
+        return switch (f) {
+            .usa => .usa_vanilla,
+            .china => .china_vanilla,
+            .gla => .gla_vanilla,
+        };
+    }
+
+    pub fn baseFaction(self: GeneralKind) FactionKind {
+        return switch (self) {
+            .usa_vanilla, .usa_airforce, .usa_laser, .usa_superweapon => .usa,
+            .china_vanilla, .china_tank, .china_infantry, .china_nuke => .china,
+            .gla_vanilla, .gla_toxin, .gla_stealth, .gla_demo => .gla,
+        };
+    }
+
+    pub fn prefix(self: GeneralKind) []const u8 {
+        return switch (self) {
+            .usa_vanilla, .china_vanilla, .gla_vanilla => "",
+            .usa_airforce => "AirF_",
+            .usa_laser => "Lazr_",
+            .usa_superweapon => "SupW_",
+            .china_tank => "Tank_",
+            .china_infantry => "Infa_",
+            .china_nuke => "Nuke_",
+            .gla_toxin => "Chem_",
+            .gla_stealth => "Slth_",
+            .gla_demo => "Demo_",
+        };
+    }
+
+    pub fn displayName(self: GeneralKind) []const u8 {
+        return switch (self) {
+            .usa_vanilla => "USA",
+            .usa_airforce => "USA AIR FORCE (GRANGER)",
+            .usa_laser => "USA LASER (TOWNES)",
+            .usa_superweapon => "USA SUPERWEAPON (ALEXANDER)",
+            .china_vanilla => "CHINA",
+            .china_tank => "CHINA TANK (KWAI)",
+            .china_infantry => "CHINA INFANTRY (FAI)",
+            .china_nuke => "CHINA NUKE (TAO)",
+            .gla_vanilla => "GLA",
+            .gla_toxin => "GLA TOXIN (THRAX)",
+            .gla_stealth => "GLA STEALTH (KASSAD)",
+            .gla_demo => "GLA DEMO (JUHZIZ)",
+        };
+    }
+
+    pub fn nextInFaction(self: GeneralKind) GeneralKind {
+        return switch (self) {
+            .usa_vanilla => .usa_airforce,
+            .usa_airforce => .usa_laser,
+            .usa_laser => .usa_superweapon,
+            .usa_superweapon => .usa_vanilla,
+            .china_vanilla => .china_tank,
+            .china_tank => .china_infantry,
+            .china_infantry => .china_nuke,
+            .china_nuke => .china_vanilla,
+            .gla_vanilla => .gla_toxin,
+            .gla_toxin => .gla_stealth,
+            .gla_stealth => .gla_demo,
+            .gla_demo => .gla_vanilla,
+        };
+    }
+};
+
 pub const OrderKind = enum(u8) {
     idle,
     move,
@@ -64,6 +144,7 @@ pub const OrderKind = enum(u8) {
     patrol,
     hold_position,
     garrison_target,
+    capture_target,
 };
 
 pub const SalvageCrate = struct {
@@ -121,6 +202,10 @@ pub const Object = struct {
     // Containment (GarrisonContain up to 6 infantry firing out of civilian buildings!)
     garrison_count: u8 = 0,
     garrison_tpl: ?*const ini_mod.ThingTemplate = null,
+    // Stealth & Detection (Zero Hour Stealth General Kassad, Stealth Fighters, Comanches, Snipers)
+    cloaked: bool = false,
+    stealth_reveal_frames: u32 = 0,
+    last_fired_frame: u32 = 0,
     // SuperHackers PR #3800 & #3790: frame-rate-independent flash timer in LogicFrame units
     flash_end_frame: u32 = 0,
     flash_rgb: [3]f32 = .{ 1, 1, 1 },
@@ -167,6 +252,7 @@ pub const PlayerState = struct {
     active: bool = false,
     is_ai: bool = false,
     faction: FactionKind = .usa,
+    general: GeneralKind = .usa_vanilla,
     team: u8 = 0,
     cash: i32 = 10000,
     power_produced: i32 = 0,
@@ -208,6 +294,7 @@ pub const CommandKind = enum(u8) {
     set_rally,
     garrison_building,
     unload_garrison,
+    capture_building,
     spy_satellite,
     emergency_repair,
     generals_power,
@@ -403,8 +490,29 @@ pub const GameLogic = struct {
         }
     }
 
-    /// Initializes a 1v1 (or N-player) Skirmish directly on the real .map start positions + real placed map objects!
+    /// True for neutral or contestable Tech Oil Derricks & Tech Structures.
+    pub fn isCapturableTech(tpl: *const ini_mod.ThingTemplate) bool {
+        if (!tpl.is_structure or tpl.is_command_center) return false;
+        return std.mem.indexOf(u8, tpl.name, "Oil") != null or
+            std.mem.indexOf(u8, tpl.name, "Derrick") != null or
+            std.mem.indexOf(u8, tpl.name, "TechBuilding") != null;
+    }
+
+    pub fn isStealthCapable(self: *const GameLogic, o: *const Object) bool {
+        if (o.template.is_stealth) return true;
+        if (o.owner < MAX_PLAYERS and self.players[o.owner].general == .gla_stealth) {
+            return !o.template.is_command_center;
+        }
+        return false;
+    }
+
+    /// Initializes a 1v1 Skirmish with base factions (backwards-compatible wrapper).
     pub fn startSkirmish(self: *GameLogic, p1_faction: FactionKind, p2_faction: FactionKind) !void {
+        try self.startSkirmishWithGenerals(GeneralKind.fromBaseFaction(p1_faction), GeneralKind.fromBaseFaction(p2_faction));
+    }
+
+    /// Initializes a 1v1 Skirmish with any of the 12 playable Zero Hour Generals (3 base + 9 Sub-Generals)!
+    pub fn startSkirmishWithGenerals(self: *GameLogic, p1_gen: GeneralKind, p2_gen: GeneralKind) !void {
         self.logic_frame = 0;
         self.next_object_id = 1;
         self.prng = std.Random.DefaultPrng.init(0x5A6E_2003);
@@ -422,24 +530,36 @@ pub const GameLogic = struct {
 
         // 1. Spawn neutral Supply Docks, Oil Derricks, and garrisonable Civilian Buildings from the real .map!
         var neutral_spawned: usize = 0;
+        var oil_count: usize = 0;
         for (self.map.objects) |mo| {
             if (mo.is_waypoint or mo.template_name.len == 0) continue;
             const tpl = self.reg.getObject(mo.template_name) orelse continue;
+            const is_oil = isCapturableTech(tpl);
             // Spawn supply sources, tech buildings, civilian buildings, and props (cap scenic props for crisp 60fps)
-            const important = tpl.is_supply_source or tpl.is_garrisonable or
+            const important = tpl.is_supply_source or tpl.is_garrisonable or is_oil or
                 std.mem.indexOf(u8, tpl.name, "Supply") != null or
-                std.mem.indexOf(u8, tpl.name, "Tech") != null or
-                std.mem.indexOf(u8, tpl.name, "Oil") != null;
+                std.mem.indexOf(u8, tpl.name, "Tech") != null;
             if (!important and neutral_spawned > 220) continue;
             if (tpl.primary_model.len == 0) continue;
 
             _ = try self.spawnObject(NEUTRAL_SLOT, tpl, mo.pos.x, mo.pos.y, mo.angle);
             neutral_spawned += 1;
+            if (is_oil) oil_count += 1;
         }
 
-        // 2. Setup Player 0 (Human) & Player 1 (AI) on real Player_1_Start / Player_2_Start coordinates!
-        self.players[0] = .{ .active = true, .is_ai = false, .faction = p1_faction, .team = 0, .cash = 10000 };
-        self.players[1] = .{ .active = true, .is_ai = true, .faction = p2_faction, .team = 1, .cash = 10000 };
+        // Ensure contestable Tech Oil Derricks exist on every skirmish map if the map lacked them
+        if (oil_count == 0) {
+            if (self.resolveTemplate("TechOilDerrick", "OilDerrick")) |oil_tpl| {
+                const mw = self.map.worldWidth();
+                const mh = self.map.worldHeight();
+                _ = try self.spawnObject(NEUTRAL_SLOT, oil_tpl, mw * 0.35, mh * 0.65, 0.0);
+                _ = try self.spawnObject(NEUTRAL_SLOT, oil_tpl, mw * 0.65, mh * 0.35, 0.0);
+            }
+        }
+
+        // 2. Setup Player 0 (Human) & Player 1 (AI) with exact Zero Hour Generals on real Player_1_Start / Player_2_Start!
+        self.players[0] = .{ .active = true, .is_ai = false, .faction = p1_gen.baseFaction(), .general = p1_gen, .team = 0, .cash = 10000 };
+        self.players[1] = .{ .active = true, .is_ai = true, .faction = p2_gen.baseFaction(), .general = p2_gen, .team = 1, .cash = 10000 };
 
         const s0 = self.map.start_positions[0] orelse math.Vec3{ .x = self.map.worldWidth() * 0.25, .y = self.map.worldHeight() * 0.25, .z = 0 };
         const s1 = self.map.start_positions[1] orelse math.Vec3{ .x = self.map.worldWidth() * 0.75, .y = self.map.worldHeight() * 0.75, .z = 0 };
@@ -448,6 +568,19 @@ pub const GameLogic = struct {
         try self.spawnStartingBase(1, s1);
         self.recomputePower();
         self.updateFogOfWar();
+    }
+
+    fn resolveGeneralTemplate(self: *const GameLogic, gen: GeneralKind, preferred: []const u8, fallback_substr: []const u8) ?*const ini_mod.ThingTemplate {
+        const pfx = gen.prefix();
+        if (pfx.len > 0) {
+            var pbuf: [160]u8 = undefined;
+            if (std.fmt.bufPrint(&pbuf, "{s}{s}", .{ pfx, preferred })) |prefixed| {
+                if (self.reg.getObject(prefixed)) |t| {
+                    if (t.primary_model.len > 0) return t;
+                }
+            } else |_| {}
+        }
+        return self.resolveTemplate(preferred, fallback_substr);
     }
 
     fn resolveTemplate(self: *const GameLogic, preferred: []const u8, fallback_substr: []const u8) ?*const ini_mod.ThingTemplate {
@@ -462,45 +595,52 @@ pub const GameLogic = struct {
     }
 
     fn spawnStartingBase(self: *GameLogic, slot: u8, origin: math.Vec3) !void {
+        const gen = self.players[slot].general;
         const r = rosterForFaction(self.players[slot].faction);
         const facing: f32 = if (slot == 0) 0.0 else std.math.pi;
 
-        if (self.resolveTemplate(r.hq, "CommandCenter")) |hq_tpl| {
+        if (self.resolveGeneralTemplate(gen, r.hq, "CommandCenter")) |hq_tpl| {
             const hq = try self.spawnObject(slot, hq_tpl, origin.x, origin.y, facing);
             hq.rally_pos = .{ .x = origin.x + 85, .y = origin.y + 40 };
         }
-        if (self.resolveTemplate(r.dozer, "Dozer")) |dz_tpl| {
+        if (self.resolveGeneralTemplate(gen, r.dozer, "Dozer")) |dz_tpl| {
             _ = try self.spawnObject(slot, dz_tpl, origin.x + 65, origin.y - 35, facing);
         }
-        if (self.resolveTemplate(r.supply, "Supply")) |sup_tpl| {
+        if (self.resolveGeneralTemplate(gen, r.supply, "Supply")) |sup_tpl| {
             _ = try self.spawnObject(slot, sup_tpl, origin.x - 95, origin.y + 55, facing);
         }
-        if (self.resolveTemplate(r.harvester, "Chinook")) |harv_tpl| {
+        if (self.resolveGeneralTemplate(gen, r.harvester, "Chinook")) |harv_tpl| {
             const hv = try self.spawnObject(slot, harv_tpl, origin.x - 55, origin.y + 85, facing);
             hv.order = .harvest;
         }
-        if (self.resolveTemplate(r.power, "PowerPlant")) |pw_tpl| {
+        if (self.resolveGeneralTemplate(gen, r.power, "PowerPlant")) |pw_tpl| {
             _ = try self.spawnObject(slot, pw_tpl, origin.x - 85, origin.y - 80, facing);
         }
-        if (self.resolveTemplate(r.barracks, "Barracks")) |bk_tpl| {
+        if (self.resolveGeneralTemplate(gen, r.barracks, "Barracks")) |bk_tpl| {
             const bk = try self.spawnObject(slot, bk_tpl, origin.x + 110, origin.y + 70, facing);
             bk.rally_pos = .{ .x = origin.x + 165, .y = origin.y + 70 };
         }
-        if (self.resolveTemplate(r.war_factory, "WarFactory")) |wf_tpl| {
+        if (self.resolveGeneralTemplate(gen, r.war_factory, "WarFactory")) |wf_tpl| {
             const wf = try self.spawnObject(slot, wf_tpl, origin.x + 115, origin.y - 95, facing);
             wf.rally_pos = .{ .x = origin.x + 185, .y = origin.y - 75 };
         }
-        // Initial vanguard squad (2 light vehicles + 1 MBT + 2 infantry) so combat & micro work immediately!
-        if (self.resolveTemplate(r.vehicle_light, "Humvee")) |lt_tpl| {
+        // Initial vanguard squad (2 light vehicles + 1 MBT + 2 infantry) using authentic Sub-General variants!
+        if (self.resolveGeneralTemplate(gen, r.vehicle_light, "Humvee")) |lt_tpl| {
             _ = try self.spawnObject(slot, lt_tpl, origin.x + 165, origin.y + 15, facing);
             _ = try self.spawnObject(slot, lt_tpl, origin.x + 165, origin.y - 25, facing);
         }
-        if (self.resolveTemplate(r.vehicle_mbt, "Tank")) |mbt_tpl| {
+        if (self.resolveGeneralTemplate(gen, r.vehicle_mbt, "Tank")) |mbt_tpl| {
             _ = try self.spawnObject(slot, mbt_tpl, origin.x + 205, origin.y - 5, facing);
         }
-        if (self.resolveTemplate(r.infantry_basic, "Ranger")) |inf_tpl| {
+        if (self.resolveGeneralTemplate(gen, r.infantry_basic, "Ranger")) |inf_tpl| {
             _ = try self.spawnObject(slot, inf_tpl, origin.x + 135, origin.y + 45, facing);
             _ = try self.spawnObject(slot, inf_tpl, origin.x + 145, origin.y + 60, facing);
+        }
+        // Air Force General Granger starts with an authentic Comanche gunship vanguard!
+        if (gen == .usa_airforce) {
+            if (self.resolveGeneralTemplate(gen, "AmericaJetComanche", "Comanche")) |com_tpl| {
+                _ = try self.spawnObject(slot, com_tpl, origin.x + 175, origin.y + 55, facing);
+            }
         }
     }
 
@@ -508,7 +648,18 @@ pub const GameLogic = struct {
         const clamped_x = std.math.clamp(wx, 20.0, self.map.worldWidth() - 20.0);
         const clamped_y = std.math.clamp(wy, 20.0, self.map.worldHeight() - 20.0);
         const z = self.map.sampleHeight(clamped_x, clamped_y) + (if (tpl.is_aircraft) @as(f32, 42.0) else @as(f32, 0.0));
-        const max_hp = if (tpl.max_health > 1.0) tpl.max_health else 150.0;
+        var max_hp = if (tpl.max_health > 1.0) tpl.max_health else 150.0;
+        var start_vet: u8 = 0;
+        if (owner < MAX_PLAYERS) {
+            const gen = self.players[owner].general;
+            if (gen == .china_tank and tpl.is_vehicle) {
+                start_vet = 1;
+                max_hp *= 1.15;
+            } else if (gen == .china_infantry and tpl.is_infantry) {
+                start_vet = 1;
+                max_hp *= 1.15;
+            }
+        }
 
         const id = self.next_object_id;
         self.next_object_id += 1;
@@ -529,6 +680,7 @@ pub const GameLogic = struct {
             .turret_yaw = yaw,
             .hp = max_hp,
             .max_hp = max_hp,
+            .veterancy = start_vet,
             .clip_remaining = clip_sz,
             .rally_pos = .{ .x = clamped_x + 65, .y = clamped_y },
         });
@@ -612,8 +764,12 @@ pub const GameLogic = struct {
             .train_unit => {
                 const bld = self.findObject(cmd.unit_id) orelse return;
                 if (bld.owner != cmd.slot or !bld.template.is_structure or bld.train_queue_len >= 5) return;
-                const tpl = self.reg.getObject(cmd.template_name) orelse return;
-                const cost: i32 = if (tpl.build_cost > 0) tpl.build_cost else 600;
+                const gen = self.players[cmd.slot].general;
+                const tpl = self.resolveGeneralTemplate(gen, cmd.template_name, cmd.template_name) orelse return;
+                var cost: i32 = if (tpl.build_cost > 0) tpl.build_cost else 600;
+                if ((gen == .china_tank and tpl.is_vehicle) or (gen == .china_infantry and tpl.is_infantry)) {
+                    cost = @divTrunc(cost * 85, 100);
+                }
                 if (self.players[cmd.slot].cash < cost) return;
                 self.players[cmd.slot].cash -= cost;
                 bld.train_queue[bld.train_queue_len] = tpl;
@@ -729,9 +885,20 @@ pub const GameLogic = struct {
                     _ = self.spawnObject(cmd.slot, tpl, bld.pos.x + @cos(ang) * r, bld.pos.y + @sin(ang) * r, ang) catch {};
                 }
             },
+            .capture_building => {
+                const unit = self.findObject(cmd.unit_id) orelse return;
+                const bld = self.findObject(cmd.target_id) orelse return;
+                if (unit.owner != cmd.slot or !unit.template.is_infantry) return;
+                if (!isCapturableTech(bld.template) or bld.owner == cmd.slot) return;
+                unit.order = .capture_target;
+                unit.target_id = bld.id;
+                unit.path = self.pathfinder.findPath(.{ .x = unit.pos.x, .y = unit.pos.y }, .{ .x = bld.pos.x, .y = bld.pos.y }, false);
+                unit.path_idx = 0;
+            },
             .spy_satellite => {
                 if (self.players[cmd.slot].spy_cooldown_frames > 0) return;
-                self.players[cmd.slot].spy_cooldown_frames = 30 * 25; // 25s cooldown
+                const cd: u32 = if (self.players[cmd.slot].general == .usa_superweapon) 30 * 16 else 30 * 25;
+                self.players[cmd.slot].spy_cooldown_frames = cd;
                 self.spy_zones.append(self.allocator, .{
                     .pos = cmd.pos,
                     .radius = 480.0,
@@ -749,7 +916,8 @@ pub const GameLogic = struct {
             },
             .emergency_repair => {
                 if (self.players[cmd.slot].repair_cooldown_frames > 0) return;
-                self.players[cmd.slot].repair_cooldown_frames = 30 * 30; // 30s cooldown
+                const cd: u32 = if (self.players[cmd.slot].general == .usa_superweapon) 30 * 20 else 30 * 30;
+                self.players[cmd.slot].repair_cooldown_frames = cd;
                 const rz = self.map.sampleHeight(cmd.pos.x, cmd.pos.y);
                 const center = math.Vec3{ .x = cmd.pos.x, .y = cmd.pos.y, .z = rz };
                 self.fx_events.append(self.allocator, .{
@@ -785,7 +953,8 @@ pub const GameLogic = struct {
             },
             .generals_power => {
                 if (self.players[cmd.slot].power_cooldown_frames > 0) return;
-                self.players[cmd.slot].power_cooldown_frames = 30 * 45; // 45s cooldown
+                const cd: u32 = if (self.players[cmd.slot].general == .usa_superweapon) 30 * 28 else 30 * 45;
+                self.players[cmd.slot].power_cooldown_frames = cd;
                 const strike_z = self.map.sampleHeight(cmd.pos.x, cmd.pos.y);
                 const center = math.Vec3{ .x = cmd.pos.x, .y = cmd.pos.y, .z = strike_z };
                 const fac = self.players[cmd.slot].faction;
@@ -925,6 +1094,76 @@ pub const GameLogic = struct {
                     }
                 } else {
                     obj.repairing = false;
+                }
+            }
+
+            // Tech Oil Derrick arrival & capture (+$1000 instant bounty + $25/2s trickle!)
+            if (obj.order == .capture_target and obj.target_id != 0) {
+                if (self.findObject(obj.target_id)) |bld| {
+                    const cdx = bld.pos.x - obj.pos.x;
+                    const cdy = bld.pos.y - obj.pos.y;
+                    const cr = bld.template.geometry_major_radius + 32.0;
+                    if (cdx * cdx + cdy * cdy <= cr * cr) {
+                        if (bld.owner != obj.owner) {
+                            bld.owner = obj.owner;
+                            bld.flash_end_frame = self.logic_frame + 16;
+                            bld.flash_rgb = .{ 0.25, 0.98, 0.45 };
+                            self.players[obj.owner].cash += 1000;
+                            self.fx_events.append(self.allocator, .{
+                                .kind = .explosion,
+                                .pos = bld.pos,
+                                .radius = 45.0,
+                                .color = .{ 0.25, 0.98, 0.45, 0.92 },
+                                .frames_left = 18,
+                            }) catch {};
+                        }
+                        obj.order = .idle;
+                        obj.target_id = 0;
+                        obj.path.count = 0;
+                    }
+                } else {
+                    obj.order = .idle;
+                }
+            }
+
+            // Owned Tech Oil Derricks generate $25 every 60 frames (2 sec)!
+            if (obj.owner < MAX_PLAYERS and isCapturableTech(obj.template) and self.logic_frame % 60 == 0) {
+                self.players[obj.owner].cash += 25;
+            }
+
+            // Stealth & Detection update (GLA Stealth General Kassad, Stealth Fighters, Comanches, Snipers)
+            if (obj.owner < MAX_PLAYERS and self.isStealthCapable(obj)) {
+                if (obj.stealth_reveal_frames > 0) obj.stealth_reveal_frames -= 1;
+                if (self.logic_frame % 10 == 0) {
+                    const my_team = self.players[obj.owner].team;
+                    var detected = false;
+                    for (self.objects.items) |other| {
+                        if (!other.alive or other.owner >= MAX_PLAYERS) continue;
+                        if (self.players[other.owner].team == my_team) continue;
+                        if (!other.template.is_detector and !other.template.is_command_center) continue;
+                        const ddx = other.pos.x - obj.pos.x;
+                        const ddy = other.pos.y - obj.pos.y;
+                        if (ddx * ddx + ddy * ddy <= 240.0 * 240.0) {
+                            detected = true;
+                            break;
+                        }
+                    }
+                    if (!detected and obj.owner != 0) {
+                        for (self.spy_zones.items) |sz| {
+                            const sdx = sz.pos.x - obj.pos.x;
+                            const sdy = sz.pos.y - obj.pos.y;
+                            if (sdx * sdx + sdy * sdy <= sz.radius * sz.radius) {
+                                detected = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (detected) {
+                        obj.stealth_reveal_frames = 30;
+                        obj.cloaked = false;
+                    } else if (obj.stealth_reveal_frames == 0 and !obj.under_construction and self.logic_frame >= obj.last_fired_frame + 60) {
+                        obj.cloaked = true;
+                    }
                 }
             }
 
@@ -1173,7 +1412,12 @@ pub const GameLogic = struct {
         }
 
         const dmg_factor: f32 = if (obj.hp < obj.max_hp * 0.35 and obj.template.is_vehicle) 0.80 else 1.0;
-        const spd = self.unitSpeed(obj.template) * dmg_factor * LOGIC_DT;
+        const gen_spd: f32 = if (obj.owner < MAX_PLAYERS) switch (self.players[obj.owner].general) {
+            .china_nuke => if (obj.template.is_vehicle) @as(f32, 1.20) else @as(f32, 1.0),
+            .usa_airforce => if (obj.template.is_aircraft) @as(f32, 1.18) else @as(f32, 1.0),
+            else => 1.0,
+        } else 1.0;
+        const spd = self.unitSpeed(obj.template) * dmg_factor * gen_spd * LOGIC_DT;
         const step_dist = @min(spd, dist);
         obj.pos.x += (dx / dist) * step_dist;
         obj.pos.y += (dy / dist) * step_dist;
@@ -1314,6 +1558,7 @@ pub const GameLogic = struct {
             for (self.objects.items, 0..) |other, oi| {
                 if (!other.alive or other.owner >= MAX_PLAYERS) continue;
                 if (self.players[other.owner].team == team) continue;
+                if (other.cloaked) continue; // Cloaked stealth units cannot be auto-targeted until detected!
                 const dx = other.pos.x - obj.pos.x;
                 const dy = other.pos.y - obj.pos.y;
                 const d2 = dx * dx + dy * dy;
@@ -1371,6 +1616,8 @@ pub const GameLogic = struct {
         }
         obj.weapon_cooldown_frames = @max(5, delay_ms / 33);
         obj.recoil_frames = 5;
+        obj.last_fired_frame = self.logic_frame;
+        obj.cloaked = false; // Firing temporarily breaks stealth!
 
         if (wpn.clip_size > 0) {
             if (obj.clip_remaining > 0) obj.clip_remaining -= 1;
@@ -1379,16 +1626,29 @@ pub const GameLogic = struct {
             }
         }
 
-        // Veterancy, GLA Salvage, & Garrison fireport firepower scaling
+        // Veterancy, GLA Salvage, Garrison fireports, & Zero Hour Sub-General weapon doctrines!
+        const gen = self.players[obj.owner].general;
         const garrison_mult: f32 = if (obj.garrison_count > 0) @as(f32, @floatFromInt(obj.garrison_count)) * 0.75 else 1.0;
-        const vet_mult: f32 = (1.0 + @as(f32, @floatFromInt(obj.veterancy)) * 0.15 + @as(f32, @floatFromInt(obj.salvage_level)) * 0.15) * garrison_mult;
+        const gen_dmg_mult: f32 = switch (gen) {
+            .usa_laser => 1.10,
+            .china_nuke => if (obj.template.is_vehicle) 1.15 else 1.0,
+            .gla_toxin => 1.18,
+            else => 1.0,
+        };
+        const vet_mult: f32 = (1.0 + @as(f32, @floatFromInt(obj.veterancy)) * 0.15 + @as(f32, @floatFromInt(obj.salvage_level)) * 0.15) * garrison_mult * gen_dmg_mult;
         const dmg = @max(4.0, wpn.primary_damage) * vet_mult;
-        const is_laser = std.ascii.eqlIgnoreCase(wpn.damage_type, "LASER");
+        const eff_damage_type: []const u8 = switch (gen) {
+            .usa_laser => if (obj.template.is_vehicle or obj.template.is_structure) "LASER" else wpn.damage_type,
+            .gla_toxin => "POISON",
+            .china_nuke => if (obj.template.is_vehicle) "RADIATION" else wpn.damage_type,
+            else => wpn.damage_type,
+        };
+        const is_laser = std.ascii.eqlIgnoreCase(eff_damage_type, "LASER");
         const start_p = math.Vec3{ .x = obj.pos.x, .y = obj.pos.y, .z = obj.pos.z + 10.0 };
         const end_p = math.Vec3{ .x = victim.pos.x, .y = victim.pos.y, .z = victim.pos.z + 8.0 };
 
         if (is_laser or wpn.weapon_speed <= 1.0) {
-            self.applyDamage(obj.owner, victim, dmg, wpn.damage_type, start_p);
+            self.applyDamage(obj.owner, victim, dmg, eff_damage_type, start_p);
             self.fx_events.append(self.allocator, .{
                 .kind = .laser,
                 .pos = start_p,
@@ -1404,6 +1664,11 @@ pub const GameLogic = struct {
             const frames: u32 = @max(2, @as(u32, @intFromFloat(flight_s * @as(f32, @floatFromInt(LOGIC_HZ)))));
             var vel = delta.scale(spd / dist);
             vel.z += 0.5 * 95.0 * flight_s; // Compensate upward for parabolic gravity arc!
+            const proj_col: [4]f32 = switch (gen) {
+                .gla_toxin => .{ 0.32, 0.96, 0.24, 0.95 },
+                .china_nuke => .{ 0.98, 0.52, 0.14, 0.95 },
+                else => .{ 1.0, 0.78, 0.28, 0.95 },
+            };
             self.projectiles.append(self.allocator, .{
                 .owner = obj.owner,
                 .pos = start_p,
@@ -1412,10 +1677,10 @@ pub const GameLogic = struct {
                 .target_id = victim.id,
                 .damage = dmg,
                 .splash_radius = wpn.primary_damage_radius,
-                .damage_type = wpn.damage_type,
+                .damage_type = eff_damage_type,
                 .frames_left = frames,
                 .is_laser = false,
-                .color = .{ 1.0, 0.78, 0.28, 0.95 },
+                .color = proj_col,
             }) catch {};
         }
 
@@ -1462,6 +1727,10 @@ pub const GameLogic = struct {
             }
             victim.alive = false;
             victim.hp = 0;
+            // GLA Demolition General Juhziz: destroyed units & buildings detonate with explosive AoE!
+            if (victim.owner < MAX_PLAYERS and self.players[victim.owner].general == .gla_demo) {
+                self.applyAreaDamage(victim.owner, victim.pos, 75.0, 120.0, "EXPLOSION");
+            }
             if (victim.template.is_structure) {
                 victim.is_rubble = victim.template.rubble_model.len > 0;
                 self.pathfinder.setBuildingFootprint(victim.pos.x, victim.pos.y, @max(14.0, victim.template.geometry_major_radius), false);
