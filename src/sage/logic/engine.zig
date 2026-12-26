@@ -143,13 +143,24 @@ pub const Projectile = struct {
 };
 
 pub const FxEvent = struct {
-    kind: enum(u8) { explosion, muzzle, laser, superweapon, audio_event },
+    kind: enum(u8) { explosion, muzzle, laser, repair_beam, spy_scan, superweapon, audio_event },
     pos: math.Vec3,
     pos2: math.Vec3 = math.Vec3.zero,
     radius: f32 = 20.0,
     color: [4]f32 = .{ 1.0, 0.75, 0.25, 0.9 },
     frames_left: u16 = 12,
     audio_name: []const u8 = "",
+};
+
+pub const SpyRevealZone = struct {
+    pos: math.Vec2,
+    radius: f32,
+    frames_left: u32,
+};
+
+pub const ScorchDecal = struct {
+    pos: math.Vec3,
+    radius: f32,
 };
 
 pub const PlayerState = struct {
@@ -162,8 +173,13 @@ pub const PlayerState = struct {
     power_consumed: i32 = 0,
     generals_xp: f32 = 0,
     generals_rank: u8 = 1,
+    spy_cooldown_frames: u32 = 0,
+    repair_cooldown_frames: u32 = 0,
     power_cooldown_frames: u32 = 0,
     superweapon_frames: u32 = 0,
+    // Authentic GLA Global Tunnel Network shared underground garrison pool (up to 8 units!)
+    tunnel_cargo: [8]?*const ini_mod.ThingTemplate = @splat(null),
+    tunnel_cargo_len: u8 = 0,
     kills: u32 = 0,
     losses: u32 = 0,
     buildings_built: u32 = 0,
@@ -189,8 +205,11 @@ pub const CommandKind = enum(u8) {
     build_structure,
     sell_structure,
     repair_or_retreat,
+    set_rally,
     garrison_building,
     unload_garrison,
+    spy_satellite,
+    emergency_repair,
     generals_power,
 };
 
@@ -281,6 +300,8 @@ pub const GameLogic = struct {
     projectiles: std.ArrayListUnmanaged(Projectile) = .empty,
     fx_events: std.ArrayListUnmanaged(FxEvent) = .empty,
     crates: std.ArrayListUnmanaged(SalvageCrate) = .empty,
+    spy_zones: std.ArrayListUnmanaged(SpyRevealZone) = .empty,
+    scorches: std.ArrayListUnmanaged(ScorchDecal) = .empty,
     replay_log: std.ArrayListUnmanaged(PlayerCommand) = .empty,
     /// Player 0 Fog of War grid (0=shroud, 1=explored/fogged, 2=visible now)
     fog_grid: [FOG_GRID_SIZE * FOG_GRID_SIZE]u8 = @splat(0),
@@ -303,7 +324,28 @@ pub const GameLogic = struct {
         self.projectiles.deinit(self.allocator);
         self.fx_events.deinit(self.allocator);
         self.crates.deinit(self.allocator);
+        self.spy_zones.deinit(self.allocator);
+        self.scorches.deinit(self.allocator);
         self.replay_log.deinit(self.allocator);
+    }
+
+    /// Validates whether a structure footprint can legally be placed on the 3D terrain.
+    pub fn canPlaceBuilding(self: *const GameLogic, wx: f32, wy: f32, radius: f32) bool {
+        if (wx < 40.0 or wy < 40.0 or wx > self.map.worldWidth() - 40.0 or wy > self.map.worldHeight() - 40.0) return false;
+        const cx: i32 = @intFromFloat(wx / map_mod.CELL_SIZE);
+        const cy: i32 = @intFromFloat(wy / map_mod.CELL_SIZE);
+        const r_cells: i32 = @max(1, @as(i32, @intFromFloat(@ceil(radius / map_mod.CELL_SIZE))));
+        var dy: i32 = -r_cells;
+        while (dy <= r_cells) : (dy += 1) {
+            var dx: i32 = -r_cells;
+            while (dx <= r_cells) : (dx += 1) {
+                const nx = cx + dx;
+                const ny = cy + dy;
+                if (nx < 0 or ny < 0 or nx >= @as(i32, @intCast(self.pathfinder.width)) or ny >= @as(i32, @intCast(self.pathfinder.height))) return false;
+                if (!self.pathfinder.cells[@as(usize, @intCast(ny)) * self.pathfinder.width + @as(usize, @intCast(nx))].isGroundPassable()) return false;
+            }
+        }
+        return true;
     }
 
     pub fn isVisibleToPlayer0(self: *const GameLogic, wx: f32, wy: f32) bool {
@@ -332,23 +374,30 @@ pub const GameLogic = struct {
         for (self.objects.items) |o| {
             if (!o.alive or o.owner != 0) continue;
             const radius = @max(220.0, @max(o.template.vision_range, o.template.shroud_clearing_range));
-            const r2 = radius * radius;
-            const fog_max: f32 = @floatFromInt(FOG_GRID_SIZE - 1);
-            const min_gx: usize = @intFromFloat(std.math.clamp((o.pos.x - radius) / cell_w, 0.0, fog_max));
-            const max_gx: usize = @intFromFloat(std.math.clamp((o.pos.x + radius) / cell_w, 0.0, fog_max));
-            const min_gy: usize = @intFromFloat(std.math.clamp((o.pos.y - radius) / cell_h, 0.0, fog_max));
-            const max_gy: usize = @intFromFloat(std.math.clamp((o.pos.y + radius) / cell_h, 0.0, fog_max));
-            var gy = min_gy;
-            while (gy <= max_gy) : (gy += 1) {
-                const cy = (@as(f32, @floatFromInt(gy)) + 0.5) * cell_h;
-                var gx = min_gx;
-                while (gx <= max_gx) : (gx += 1) {
-                    const cx = (@as(f32, @floatFromInt(gx)) + 0.5) * cell_w;
-                    const dx = cx - o.pos.x;
-                    const dy = cy - o.pos.y;
-                    if (dx * dx + dy * dy <= r2) {
-                        self.fog_grid[gy * FOG_GRID_SIZE + gx] = 2;
-                    }
+            self.revealFogCircle(o.pos.x, o.pos.y, radius, cell_w, cell_h);
+        }
+        for (self.spy_zones.items) |sz| {
+            self.revealFogCircle(sz.pos.x, sz.pos.y, sz.radius, cell_w, cell_h);
+        }
+    }
+
+    fn revealFogCircle(self: *GameLogic, wx: f32, wy: f32, radius: f32, cell_w: f32, cell_h: f32) void {
+        const r2 = radius * radius;
+        const fog_max: f32 = @floatFromInt(FOG_GRID_SIZE - 1);
+        const min_gx: usize = @intFromFloat(std.math.clamp((wx - radius) / cell_w, 0.0, fog_max));
+        const max_gx: usize = @intFromFloat(std.math.clamp((wx + radius) / cell_w, 0.0, fog_max));
+        const min_gy: usize = @intFromFloat(std.math.clamp((wy - radius) / cell_h, 0.0, fog_max));
+        const max_gy: usize = @intFromFloat(std.math.clamp((wy + radius) / cell_h, 0.0, fog_max));
+        var gy = min_gy;
+        while (gy <= max_gy) : (gy += 1) {
+            const cy = (@as(f32, @floatFromInt(gy)) + 0.5) * cell_h;
+            var gx = min_gx;
+            while (gx <= max_gx) : (gx += 1) {
+                const cx = (@as(f32, @floatFromInt(gx)) + 0.5) * cell_w;
+                const dx = cx - wx;
+                const dy = cy - wy;
+                if (dx * dx + dy * dy <= r2) {
+                    self.fog_grid[gy * FOG_GRID_SIZE + gx] = 2;
                 }
             }
         }
@@ -363,6 +412,8 @@ pub const GameLogic = struct {
         self.projectiles.clearRetainingCapacity();
         self.fx_events.clearRetainingCapacity();
         self.crates.clearRetainingCapacity();
+        self.spy_zones.clearRetainingCapacity();
+        self.scorches.clearRetainingCapacity();
         self.replay_log.clearRetainingCapacity();
         @memset(&self.fog_grid, 0);
         self.last_alert_pos = null;
@@ -625,20 +676,48 @@ pub const GameLogic = struct {
                     }
                 }
             },
+            .set_rally => {
+                const bld = self.findObject(cmd.unit_id) orelse return;
+                if (bld.owner != cmd.slot or !bld.template.is_structure) return;
+                bld.rally_pos = cmd.pos;
+            },
             .garrison_building => {
-                const inf = self.findObject(cmd.unit_id) orelse return;
+                const unit = self.findObject(cmd.unit_id) orelse return;
                 const bld = self.findObject(cmd.target_id) orelse return;
-                if (inf.owner != cmd.slot or !inf.template.is_infantry) return;
-                if (!bld.template.is_garrisonable or bld.garrison_count >= 6) return;
+                if (unit.owner != cmd.slot or unit.template.is_structure) return;
+                const is_tunnel = std.mem.indexOf(u8, bld.template.name, "Tunnel") != null;
+                if (is_tunnel and bld.owner == cmd.slot and self.players[cmd.slot].tunnel_cargo_len < 8) {
+                    unit.order = .garrison_target;
+                    unit.target_id = bld.id;
+                    unit.path = self.pathfinder.findPath(.{ .x = unit.pos.x, .y = unit.pos.y }, .{ .x = bld.pos.x, .y = bld.pos.y }, unit.template.is_aircraft);
+                    unit.path_idx = 0;
+                    return;
+                }
+                if (!unit.template.is_infantry or !bld.template.is_garrisonable or bld.garrison_count >= 6) return;
                 if (bld.owner != NEUTRAL_SLOT and bld.owner != cmd.slot) return;
-                inf.order = .garrison_target;
-                inf.target_id = bld.id;
-                inf.path = self.pathfinder.findPath(.{ .x = inf.pos.x, .y = inf.pos.y }, .{ .x = bld.pos.x, .y = bld.pos.y }, false);
-                inf.path_idx = 0;
+                unit.order = .garrison_target;
+                unit.target_id = bld.id;
+                unit.path = self.pathfinder.findPath(.{ .x = unit.pos.x, .y = unit.pos.y }, .{ .x = bld.pos.x, .y = bld.pos.y }, false);
+                unit.path_idx = 0;
             },
             .unload_garrison => {
                 const bld = self.findObject(cmd.unit_id) orelse return;
-                if (bld.owner != cmd.slot or bld.garrison_count == 0) return;
+                if (bld.owner != cmd.slot) return;
+                // Authentic GLA Tunnel Network: unload shared global tunnel pool at ANY friendly Tunnel Network!
+                if (std.mem.indexOf(u8, bld.template.name, "Tunnel") != null and self.players[cmd.slot].tunnel_cargo_len > 0) {
+                    const cnt = self.players[cmd.slot].tunnel_cargo_len;
+                    for (0..cnt) |ti| {
+                        if (self.players[cmd.slot].tunnel_cargo[ti]) |utpl| {
+                            const ang = (@as(f32, @floatFromInt(ti)) / @as(f32, @floatFromInt(cnt))) * std.math.tau;
+                            const r = bld.template.geometry_major_radius + 22.0;
+                            _ = self.spawnObject(cmd.slot, utpl, bld.pos.x + @cos(ang) * r, bld.pos.y + @sin(ang) * r, ang) catch {};
+                        }
+                        self.players[cmd.slot].tunnel_cargo[ti] = null;
+                    }
+                    self.players[cmd.slot].tunnel_cargo_len = 0;
+                    return;
+                }
+                if (bld.garrison_count == 0) return;
                 const tpl = bld.garrison_tpl orelse return;
                 const cnt = bld.garrison_count;
                 bld.garrison_count = 0;
@@ -650,8 +729,51 @@ pub const GameLogic = struct {
                     _ = self.spawnObject(cmd.slot, tpl, bld.pos.x + @cos(ang) * r, bld.pos.y + @sin(ang) * r, ang) catch {};
                 }
             },
+            .spy_satellite => {
+                if (self.players[cmd.slot].spy_cooldown_frames > 0) return;
+                self.players[cmd.slot].spy_cooldown_frames = 30 * 25; // 25s cooldown
+                self.spy_zones.append(self.allocator, .{
+                    .pos = cmd.pos,
+                    .radius = 480.0,
+                    .frames_left = 30 * 15, // 15s reveal
+                }) catch {};
+                const sz = self.map.sampleHeight(cmd.pos.x, cmd.pos.y);
+                self.fx_events.append(self.allocator, .{
+                    .kind = .spy_scan,
+                    .pos = .{ .x = cmd.pos.x, .y = cmd.pos.y, .z = sz },
+                    .radius = 460.0,
+                    .color = .{ 0.20, 0.88, 1.0, 0.78 },
+                    .frames_left = 90,
+                }) catch {};
+                self.updateFogOfWar();
+            },
+            .emergency_repair => {
+                if (self.players[cmd.slot].repair_cooldown_frames > 0) return;
+                self.players[cmd.slot].repair_cooldown_frames = 30 * 30; // 30s cooldown
+                const rz = self.map.sampleHeight(cmd.pos.x, cmd.pos.y);
+                const center = math.Vec3{ .x = cmd.pos.x, .y = cmd.pos.y, .z = rz };
+                self.fx_events.append(self.allocator, .{
+                    .kind = .explosion,
+                    .pos = center,
+                    .radius = 180.0,
+                    .color = .{ 0.22, 0.96, 0.42, 0.92 },
+                    .frames_left = 36,
+                }) catch {};
+                for (self.objects.items) |*o| {
+                    if (!o.alive or o.owner != cmd.slot) continue;
+                    const dx = o.pos.x - cmd.pos.x;
+                    const dy = o.pos.y - cmd.pos.y;
+                    if (dx * dx + dy * dy <= 180.0 * 180.0) {
+                        const heal_pct: f32 = if (o.template.is_structure) 0.35 else 0.65;
+                        o.hp = @min(o.max_hp, o.hp + o.max_hp * heal_pct);
+                        o.flash_end_frame = self.logic_frame + 12;
+                        o.flash_rgb = .{ 0.25, 1.0, 0.45 };
+                    }
+                }
+            },
             .build_structure => {
                 const tpl = self.reg.getObject(cmd.template_name) orelse return;
+                if (!self.canPlaceBuilding(cmd.pos.x, cmd.pos.y, @max(14.0, tpl.geometry_major_radius))) return;
                 const cost: i32 = if (tpl.build_cost > 0) tpl.build_cost else 800;
                 if (self.players[cmd.slot].cash < cost) return;
                 self.players[cmd.slot].cash -= cost;
@@ -666,19 +788,47 @@ pub const GameLogic = struct {
                 self.players[cmd.slot].power_cooldown_frames = 30 * 45; // 45s cooldown
                 const strike_z = self.map.sampleHeight(cmd.pos.x, cmd.pos.y);
                 const center = math.Vec3{ .x = cmd.pos.x, .y = cmd.pos.y, .z = strike_z };
-                self.fx_events.append(self.allocator, .{
-                    .kind = .superweapon,
-                    .pos = center,
-                    .pos2 = .{ .x = cmd.pos.x, .y = cmd.pos.y, .z = strike_z + 240.0 },
-                    .radius = 120.0,
-                    .color = switch (self.players[cmd.slot].faction) {
-                        .usa => .{ 0.25, 0.85, 1.0, 0.95 },
-                        .china => .{ 1.0, 0.45, 0.12, 0.95 },
-                        .gla => .{ 0.35, 0.95, 0.25, 0.95 },
-                    },
-                    .frames_left = 45,
-                }) catch {};
-                self.applyAreaDamage(cmd.slot, center, 130.0, 420.0, "EXPLOSION");
+                const fac = self.players[cmd.slot].faction;
+                if (fac == .gla) {
+                    // Authentic GLA SCUD Storm: 5 parabolic anthrax-tipped missiles!
+                    for (0..5) |mi| {
+                        const ang = (@as(f32, @floatFromInt(mi)) / 5.0) * std.math.tau;
+                        const ox = cmd.pos.x + @cos(ang) * 48.0;
+                        const oy = cmd.pos.y + @sin(ang) * 48.0;
+                        const oz = self.map.sampleHeight(ox, oy);
+                        const start_p = math.Vec3{ .x = ox - 180.0, .y = oy - 120.0, .z = oz + 240.0 };
+                        const end_p = math.Vec3{ .x = ox, .y = oy, .z = oz + 2.0 };
+                        const flight_s: f32 = 1.0 + @as(f32, @floatFromInt(mi)) * 0.14;
+                        var vel = end_p.sub(start_p).scale(1.0 / flight_s);
+                        vel.z += 0.5 * 95.0 * flight_s;
+                        self.projectiles.append(self.allocator, .{
+                            .owner = cmd.slot,
+                            .pos = start_p,
+                            .vel = vel,
+                            .target_pos = end_p,
+                            .target_id = 0,
+                            .damage = 165.0,
+                            .splash_radius = 85.0,
+                            .damage_type = "POISON",
+                            .frames_left = @intFromFloat(flight_s * 30.0),
+                            .is_laser = false,
+                            .color = .{ 0.35, 0.96, 0.24, 0.96 },
+                        }) catch {};
+                    }
+                } else {
+                    self.fx_events.append(self.allocator, .{
+                        .kind = .superweapon,
+                        .pos = center,
+                        .pos2 = .{ .x = cmd.pos.x, .y = cmd.pos.y, .z = strike_z + 280.0 },
+                        .radius = if (fac == .china) 170.0 else 125.0,
+                        .color = if (fac == .usa) .{ 0.25, 0.85, 1.0, 0.95 } else .{ 1.0, 0.48, 0.12, 0.95 },
+                        .frames_left = 55,
+                    }) catch {};
+                    self.applyAreaDamage(cmd.slot, center, if (fac == .china) 175.0 else 130.0, if (fac == .china) 520.0 else 440.0, if (fac == .usa) "LASER" else "RADIATION");
+                    if (self.scorches.items.len < 64) {
+                        self.scorches.append(self.allocator, .{ .pos = center, .radius = 48.0 }) catch {};
+                    }
+                }
             },
         }
     }
@@ -712,14 +862,24 @@ pub const GameLogic = struct {
     pub fn step(self: *GameLogic) void {
         self.logic_frame += 1;
 
-        // 1. Update player cooldowns & passive Tech Oil Derrick income (every 60 frames = 2 sec)
+        // 1. Update player cooldowns, spy reveal zones, & passive income
         for (&self.players) |*p| {
             if (!p.active) continue;
+            if (p.spy_cooldown_frames > 0) p.spy_cooldown_frames -= 1;
+            if (p.repair_cooldown_frames > 0) p.repair_cooldown_frames -= 1;
             if (p.power_cooldown_frames > 0) p.power_cooldown_frames -= 1;
             if (p.superweapon_frames > 0) p.superweapon_frames -= 1;
             if (self.logic_frame % 90 == 0) {
-                // Baseline trickle / Hacker / DropZone economy pulse
                 p.cash += 35;
+            }
+        }
+        var si: usize = 0;
+        while (si < self.spy_zones.items.len) {
+            if (self.spy_zones.items[si].frames_left <= 1) {
+                _ = self.spy_zones.swapRemove(si);
+            } else {
+                self.spy_zones.items[si].frames_left -= 1;
+                si += 1;
             }
         }
 
@@ -768,21 +928,54 @@ pub const GameLogic = struct {
                 }
             }
 
-            // Garrison arrival check for infantry entering a civilian building
-            if (obj.order == .garrison_target and obj.target_id != 0 and obj.template.is_infantry) {
+            // Garrison / GLA Tunnel Network arrival check
+            if (obj.order == .garrison_target and obj.target_id != 0) {
                 if (self.findObject(obj.target_id)) |bld| {
                     const gdx = bld.pos.x - obj.pos.x;
                     const gdy = bld.pos.y - obj.pos.y;
-                    const gr = bld.template.geometry_major_radius + 26.0;
-                    if (gdx * gdx + gdy * gdy <= gr * gr and bld.garrison_count < 6 and (bld.owner == NEUTRAL_SLOT or bld.owner == obj.owner)) {
-                        bld.owner = obj.owner;
-                        bld.garrison_count += 1;
-                        bld.garrison_tpl = obj.template;
-                        obj.alive = false;
-                        continue;
+                    const gr = bld.template.geometry_major_radius + 28.0;
+                    if (gdx * gdx + gdy * gdy <= gr * gr) {
+                        if (std.mem.indexOf(u8, bld.template.name, "Tunnel") != null and bld.owner == obj.owner and self.players[obj.owner].tunnel_cargo_len < 8) {
+                            const p = &self.players[obj.owner];
+                            p.tunnel_cargo[p.tunnel_cargo_len] = obj.template;
+                            p.tunnel_cargo_len += 1;
+                            obj.alive = false;
+                            continue;
+                        } else if (obj.template.is_infantry and bld.garrison_count < 6 and (bld.owner == NEUTRAL_SLOT or bld.owner == obj.owner)) {
+                            bld.owner = obj.owner;
+                            bld.garrison_count += 1;
+                            bld.garrison_tpl = obj.template;
+                            obj.alive = false;
+                            continue;
+                        }
                     }
                 } else {
                     obj.order = .idle;
+                }
+            }
+
+            // Friendly War Factory / Barracks nearby vehicle/infantry auto-repair aura with green repair beam!
+            if (obj.template.is_structure and !obj.under_construction and obj.owner < MAX_PLAYERS and self.logic_frame % 15 == 0) {
+                const is_wf = std.mem.indexOf(u8, obj.template.name, "WarFactory") != null or std.mem.indexOf(u8, obj.template.name, "ArmsDealer") != null;
+                const is_bk = std.mem.indexOf(u8, obj.template.name, "Barracks") != null;
+                if (is_wf or is_bk) {
+                    for (self.objects.items) |*ally| {
+                        if (!ally.alive or ally.owner != obj.owner or ally.template.is_structure or ally.hp >= ally.max_hp) continue;
+                        if ((is_wf and !ally.template.is_vehicle) or (is_bk and !ally.template.is_infantry)) continue;
+                        const adx = ally.pos.x - obj.pos.x;
+                        const ady = ally.pos.y - obj.pos.y;
+                        if (adx * adx + ady * ady <= 115.0 * 115.0) {
+                            ally.hp = @min(ally.max_hp, ally.hp + ally.max_hp * 0.035);
+                            self.fx_events.append(self.allocator, .{
+                                .kind = .repair_beam,
+                                .pos = .{ .x = obj.pos.x, .y = obj.pos.y, .z = obj.pos.z + 18.0 },
+                                .pos2 = .{ .x = ally.pos.x, .y = ally.pos.y, .z = ally.pos.z + 8.0 },
+                                .color = .{ 0.25, 0.96, 0.45, 0.85 },
+                                .frames_left = 10,
+                            }) catch {};
+                            break;
+                        }
+                    }
                 }
             }
 
@@ -985,6 +1178,31 @@ pub const GameLogic = struct {
         obj.pos.x += (dx / dist) * step_dist;
         obj.pos.y += (dy / dist) * step_dist;
         obj.pos.z = self.map.sampleHeight(obj.pos.x, obj.pos.y) + (if (obj.template.is_aircraft) @as(f32, 42.0) else @as(f32, 0.0));
+
+        // Unit-vs-unit soft separation so friendly squads spread into clean combat lines instead of overlapping
+        if (!obj.template.is_aircraft) {
+            var sep_x: f32 = 0;
+            var sep_y: f32 = 0;
+            const my_r = @max(8.0, obj.template.geometry_major_radius * 0.75);
+            for (self.objects.items) |other| {
+                if (!other.alive or other.id == obj.id or other.template.is_structure or other.template.is_aircraft) continue;
+                const sdx = obj.pos.x - other.pos.x;
+                const sdy = obj.pos.y - other.pos.y;
+                const min_d = my_r + @max(8.0, other.template.geometry_major_radius * 0.75);
+                const d2 = sdx * sdx + sdy * sdy;
+                if (d2 > 0.01 and d2 < min_d * min_d) {
+                    const d = @sqrt(d2);
+                    const push = (min_d - d) * 0.18;
+                    sep_x += (sdx / d) * push;
+                    sep_y += (sdy / d) * push;
+                }
+            }
+            if (sep_x != 0 or sep_y != 0) {
+                obj.pos.x = std.math.clamp(obj.pos.x + sep_x, 20.0, self.map.worldWidth() - 20.0);
+                obj.pos.y = std.math.clamp(obj.pos.y + sep_y, 20.0, self.map.worldHeight() - 20.0);
+                obj.pos.z = self.map.sampleHeight(obj.pos.x, obj.pos.y);
+            }
+        }
 
         const target_yaw = std.math.atan2(dy, dx);
         obj.yaw = smoothAngle(obj.yaw, target_yaw, 5.5 * LOGIC_DT);
@@ -1273,6 +1491,12 @@ pub const GameLogic = struct {
                 .color = .{ 1.0, 0.55, 0.15, 0.95 },
                 .frames_left = 18,
             }) catch {};
+            if (self.scorches.items.len < 64) {
+                self.scorches.append(self.allocator, .{
+                    .pos = victim.pos,
+                    .radius = @max(12.0, victim.template.geometry_major_radius * 0.95),
+                }) catch {};
+            }
         }
     }
 
