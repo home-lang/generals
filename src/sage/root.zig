@@ -8,6 +8,13 @@ pub const vfs = struct {
     pub const Vfs = fs.Vfs;
     pub const BigArchive = big.BigArchive;
 };
+pub const ini = struct {
+    pub const csf = @import("ini/csf.zig");
+    pub const parser = @import("ini/parser.zig");
+    pub const registry = @import("ini/registry.zig");
+    pub const Registry = registry.Registry;
+    pub const StringTable = csf.StringTable;
+};
 
 test {
     _ = math;
@@ -15,4 +22,6 @@ test {
     _ = vfs.big;
     _ = vfs.refpack;
     _ = vfs.fs;
+    _ = ini.csf;
+    _ = ini.parser;
 }

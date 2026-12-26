@@ -178,6 +178,81 @@ fn readAction(ctx: *cli.BaseCommand.ParseContext) !void {
     try out.flush();
 }
 
+fn validateIniAction(ctx: *cli.BaseCommand.ParseContext) !void {
+    var out_buf: [8192]u8 = undefined;
+    var fw = std.Io.File.stdout().writerStreaming(g_io, &out_buf);
+    const out = &fw.interface;
+
+    const allocator = ctx.allocator;
+    var loaded_cfg = sage.config.load(allocator, g_io, g_home, g_environ);
+    defer loaded_cfg.deinit();
+
+    var data_dirs: [1][]const u8 = undefined;
+    var data_dir_slice: []const []const u8 = &.{};
+    if (ctx.getOption("data-dir")) |d| {
+        if (d.len > 0) {
+            data_dirs[0] = d;
+            data_dir_slice = data_dirs[0..1];
+        }
+    }
+
+    var vfs = sage.vfs.Vfs.init(allocator, g_io);
+    defer vfs.deinit();
+    try vfs.mountStandard(
+        .{ .data_dirs = data_dir_slice },
+        g_home,
+        g_env_data_dir,
+        if (loaded_cfg.config.data_dir.len > 0) loaded_cfg.config.data_dir else null,
+    );
+
+    var reg = sage.ini.Registry.init(allocator);
+    defer reg.deinit();
+    try reg.loadFromVfs(allocator, &vfs);
+
+    const s = reg.stats;
+    try out.print("=== SAGE INI Compilation Complete ===\n", .{});
+    try out.print("INI files:        {d} ({d} lines, {d} top-level blocks)\n", .{ s.ini_files_loaded, s.total_lines, s.total_blocks });
+    try out.print("Objects:          {d} ({d} ChildObject/Reskin inherited)\n", .{ s.objects, s.child_objects_resolved });
+    try out.print("Weapons:          {d}\n", .{s.weapons});
+    try out.print("Armors:           {d}\n", .{s.armors});
+    try out.print("Locomotors:       {d}\n", .{s.locomotors});
+    try out.print("PlayerTemplates:  {d} ({d} playable Generals/factions)\n", .{ s.player_templates, s.playable_generals });
+    try out.print("CommandButtons:   {d} | CommandSets: {d}\n", .{ s.command_buttons, s.command_sets });
+    try out.print("MappedImages:     {d} | TerrainTextures: {d}\n", .{ s.mapped_images, s.terrain_textures });
+    try out.print("AudioEvents:      {d}\n", .{s.audio_events});
+    try out.print("Upgrades/Sci/Pow: {d} / {d} / {d}\n", .{ s.upgrades, s.sciences, s.special_powers });
+    try out.print("Localized Strs:   {d}\n", .{s.localized_strings});
+    try out.print("GameData:         shell={s}, camPitch={d:.1}, camHeight={d:.0}\n", .{
+        reg.game_data.shell_map_name,
+        reg.game_data.camera_pitch,
+        reg.game_data.camera_height,
+    });
+
+    // Spot-check iconic Zero Hour units across all 3 factions & Sub-Generals
+    const spot_checks = [_][]const u8{
+        "AmericaVehicleHumvee",
+        "AirF_AmericaVehicleHumvee",
+        "ChinaTankOverlord",
+        "Nuke_ChinaTankOverlord",
+        "GLAVehicleTechnical",
+        "Chem_GLAVehicleToxinTractor",
+    };
+    try out.print("--- Iconic Unit Spot-Checks ---\n", .{});
+    for (spot_checks) |uname| {
+        if (reg.getObject(uname)) |obj| {
+            try out.print("  {s:<28} side={s:<16} cost=${d:<5} hp={d:<6.0} model={s:<14} wpn={s}\n", .{
+                obj.name,
+                obj.side,
+                obj.build_cost,
+                obj.max_health,
+                obj.primary_model,
+                obj.weapon_primary,
+            });
+        }
+    }
+    try out.flush();
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const allocator = init.gpa;
     g_io = init.io;
@@ -209,6 +284,11 @@ pub fn main(init: std.process.Init) !u8 {
     _ = try read_cmd.addOption(cli.Option.init("max-bytes", "max-bytes", "Max bytes to print", .int).withDefault("1200"));
     _ = read_cmd.setAction(readAction);
     _ = try root.addCommand(read_cmd);
+
+    const validate_ini_cmd = try cli.BaseCommand.init(allocator, "validate-ini", "Parse and compile ALL .ini and .str/.csf files from mounted .big archives");
+    _ = try validate_ini_cmd.addOption(cli.Option.init("data-dir", "data-dir", "Path to folder containing Zero Hour .big archives", .string));
+    _ = validate_ini_cmd.setAction(validateIniAction);
+    _ = try root.addCommand(validate_ini_cmd);
 
     _ = root.setAction(statusAction);
 

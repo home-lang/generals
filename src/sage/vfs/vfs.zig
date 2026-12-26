@@ -322,6 +322,32 @@ pub const Vfs = struct {
         }
         return allocator.dupe(u8, raw);
     }
+
+    /// Returns a deterministically sorted list of normalized paths matching `prefix` and `ext` (both lowercase).
+    /// Returned slices point into Vfs-owned keys; caller frees only the outer slice.
+    pub fn listMatching(
+        self: *const Vfs,
+        allocator: std.mem.Allocator,
+        prefix: []const u8,
+        ext: []const u8,
+    ) ![][]const u8 {
+        var list: std.ArrayListUnmanaged([]const u8) = .empty;
+        errdefer list.deinit(allocator);
+
+        for (self.owned_keys.items) |key| {
+            if (prefix.len > 0 and !std.mem.startsWith(u8, key, prefix)) continue;
+            if (ext.len > 0 and !std.mem.endsWith(u8, key, ext)) continue;
+            try list.append(allocator, key);
+        }
+
+        std.mem.sort([]const u8, list.items, {}, struct {
+            fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+                return std.mem.order(u8, a, b) == .lt;
+            }
+        }.lessThan);
+
+        return list.toOwnedSlice(allocator);
+    }
 };
 
 test "Vfs path normalization is case-insensitive and slash-agnostic" {
