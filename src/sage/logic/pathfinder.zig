@@ -49,7 +49,23 @@ pub const Pathfinder = struct {
     stamp: []u32,
     current_stamp: u32 = 1,
     pending_recycle_count: usize = 0,
+    /// SuperHackers Patch 1.04p switch (`m_classifyFenceZeroInit`): zero-initializes cell flags cleanly.
+    classify_fence_zero_init: bool = true,
     open_heap: std.ArrayListUnmanaged(OpenNode) = .empty,
+
+    fn pointInWaterPoly(wx: f32, wy: f32, pts: []const math.Vec3) bool {
+        if (pts.len < 3) return false;
+        var inside = false;
+        var j = pts.len - 1;
+        for (pts, 0..) |pi, i| {
+            const pj = pts[j];
+            const intersect = ((pi.y > wy) != (pj.y > wy)) and
+                (wx < (pj.x - pi.x) * (wy - pi.y) / ((pj.y - pi.y) + 1e-6) + pi.x);
+            if (intersect) inside = !inside;
+            j = i;
+        }
+        return inside;
+    }
 
     pub fn initFromMap(allocator: std.mem.Allocator, map: *const map_mod.MapData) !Pathfinder {
         const w: u32 = @max(2, map.width);
@@ -79,6 +95,37 @@ pub const Pathfinder = struct {
             for (0..w) |x| {
                 if (x < b or y < b or x + b >= w or y + b >= h) {
                     cells[y * w + x].cliff_impassable = true;
+                }
+            }
+        }
+
+        // Classify deep water cells from real map PolygonTriggers (ground tanks route across bridges!)
+        for (map.water_polygons) |wp| {
+            if (wp.points.len < 3) continue;
+            var min_x = wp.points[0].x;
+            var max_x = wp.points[0].x;
+            var min_y = wp.points[0].y;
+            var max_y = wp.points[0].y;
+            const water_z = wp.points[0].z;
+            for (wp.points[1..]) |pt| {
+                min_x = @min(min_x, pt.x);
+                max_x = @max(max_x, pt.x);
+                min_y = @min(min_y, pt.y);
+                max_y = @max(max_y, pt.y);
+            }
+            const x0: usize = @intFromFloat(std.math.clamp(min_x / map_mod.CELL_SIZE, 0.0, @as(f32, @floatFromInt(w - 1))));
+            const x1: usize = @intFromFloat(std.math.clamp(max_x / map_mod.CELL_SIZE, 0.0, @as(f32, @floatFromInt(w - 1))));
+            const y0: usize = @intFromFloat(std.math.clamp(min_y / map_mod.CELL_SIZE, 0.0, @as(f32, @floatFromInt(h - 1))));
+            const y1: usize = @intFromFloat(std.math.clamp(max_y / map_mod.CELL_SIZE, 0.0, @as(f32, @floatFromInt(h - 1))));
+            var cy = y0;
+            while (cy <= y1) : (cy += 1) {
+                const wy = (@as(f32, @floatFromInt(cy)) + 0.5) * map_mod.CELL_SIZE;
+                var cx = x0;
+                while (cx <= x1) : (cx += 1) {
+                    const wx = (@as(f32, @floatFromInt(cx)) + 0.5) * map_mod.CELL_SIZE;
+                    if (map.sampleHeight(wx, wy) < water_z - 1.5 and pointInWaterPoly(wx, wy, wp.points)) {
+                        cells[cy * w + cx].water_impassable = true;
+                    }
                 }
             }
         }
@@ -158,6 +205,12 @@ pub const Pathfinder = struct {
         if (x < 0 or y < 0 or x >= @as(i32, @intCast(self.width)) or y >= @as(i32, @intCast(self.height))) return false;
         if (is_air) return true;
         return self.cells[@as(usize, @intCast(y)) * self.width + @as(usize, @intCast(x))].isGroundPassable();
+    }
+
+    pub fn isWorldPassable(self: *const Pathfinder, wx: f32, wy: f32, is_air: bool) bool {
+        if (is_air) return true;
+        const c = self.worldToCell(wx, wy);
+        return self.isPassable(@intCast(c.x), @intCast(c.y), false);
     }
 
     fn heapLess(a: OpenNode, b: OpenNode) bool {
@@ -405,4 +458,36 @@ test "SuperHackers Pathfinder routes cleanly around blocked wall with octile tie
     const path = pf.findPath(.{ .x = 65, .y = 125 }, .{ .x = 185, .y = 125 }, false);
     try std.testing.expect(path.count >= 2);
     pf.endFrameRecycle();
+}
+
+test "SuperHackers Pathfinder classifies water polygons impassable unless bridged" {
+    var map = map_mod.MapData{
+        .arena = std.heap.ArenaAllocator.init(std.testing.allocator),
+        .width = 24,
+        .height = 24,
+        .border_size = 1,
+    };
+    defer map.deinit();
+    const alloc = map.arena.allocator();
+    const elev = try alloc.alloc(u8, 24 * 24);
+    @memset(elev, 4); // height = 2.5 < water_z 15.0
+    map.elevations = elev;
+    const wpts = try alloc.dupe(math.Vec3, &.{
+        .{ .x = 100, .y = 20, .z = 15 },
+        .{ .x = 140, .y = 20, .z = 15 },
+        .{ .x = 140, .y = 220, .z = 15 },
+        .{ .x = 100, .y = 220, .z = 15 },
+    });
+    map.water_polygons = try alloc.dupe(map_mod.WaterPolygon, &.{.{ .name = "River", .is_river = true, .points = wpts }});
+
+    var pf = try Pathfinder.initFromMap(std.testing.allocator, &map);
+    defer pf.deinit();
+
+    // River middle should be impassable to ground units
+    try std.testing.expect(!pf.isWorldPassable(120, 120, false));
+    // Air units fly right over water
+    try std.testing.expect(pf.isWorldPassable(120, 120, true));
+    // Marking a bridge cell makes it passable to ground units!
+    pf.cells[12 * 24 + 12].bridge_passable = true;
+    try std.testing.expect(pf.isWorldPassable(125, 125, false));
 }
