@@ -2,7 +2,7 @@
 const std = @import("std");
 
 /// Each glyph is 7 rows of 5-bit masks (MSB = leftmost pixel, bit 4..0)
-fn getGlyph(c: u8) [7]u5 {
+pub fn getGlyph(c: u8) [7]u5 {
     const ch: u8 = if (c >= 'a' and c <= 'z') c - 32 else c;
     return switch (ch) {
         'A' => .{ 0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001 },

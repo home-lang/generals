@@ -1,4 +1,4 @@
-// SAGE Engine Root Module (C&C Generals: Zero Hour Port)
+// SAGE Engine Root Module (C&C Generals: Zero Hour Native Port)
 pub const math = @import("math.zig");
 pub const config = @import("config.zig");
 pub const vfs = struct {
@@ -31,6 +31,18 @@ pub const audio = struct {
     pub const engine = @import("audio/engine.zig");
     pub const AudioEngine = engine.AudioEngine;
 };
+pub const logic = struct {
+    pub const pathfinder = @import("logic/pathfinder.zig");
+    pub const engine = @import("logic/engine.zig");
+    pub const GameLogic = engine.GameLogic;
+    pub const FactionKind = engine.FactionKind;
+};
+pub const ui = struct {
+    pub const wnd_parser = @import("ui/wnd_parser.zig");
+};
+pub const net = struct {
+    pub const lockstep = @import("net/lockstep.zig");
+};
 
 test {
     _ = math;
@@ -45,4 +57,7 @@ test {
     _ = gfx.texture;
     _ = gfx.camera;
     _ = gfx.terrain_mesh;
+    _ = logic.pathfinder;
+    _ = ui.wnd_parser;
+    _ = net.lockstep;
 }

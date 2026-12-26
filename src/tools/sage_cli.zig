@@ -445,6 +445,98 @@ fn auditAudioAction(ctx: *cli.BaseCommand.ParseContext) !void {
     try out.flush();
 }
 
+fn simTestAction(ctx: *cli.BaseCommand.ParseContext) !void {
+    var out_buf: [8192]u8 = undefined;
+    var fw = std.Io.File.stdout().writerStreaming(g_io, &out_buf);
+    const out = &fw.interface;
+
+    const allocator = ctx.allocator;
+    var loaded_cfg = sage.config.load(allocator, g_io, g_home, g_environ);
+    defer loaded_cfg.deinit();
+
+    var vfs = sage.vfs.Vfs.init(allocator, g_io);
+    defer vfs.deinit();
+    try vfs.mountStandard(
+        .{},
+        g_home,
+        g_env_data_dir,
+        if (loaded_cfg.config.data_dir.len > 0) loaded_cfg.config.data_dir else null,
+    );
+
+    var reg = sage.ini.Registry.init(allocator);
+    defer reg.deinit();
+    try reg.loadFromVfs(allocator, &vfs);
+
+    // Audit all .wnd UI files
+    const wnds = try vfs.listMatching(allocator, "", ".wnd");
+    defer allocator.free(wnds);
+    var wnd_ok: usize = 0;
+    var wnd_widgets: usize = 0;
+    for (wnds) |wp| {
+        const raw = vfs.readBigSlice(wp) catch continue;
+        var lay = sage.ui.wnd_parser.parse(allocator, raw) catch continue;
+        defer lay.deinit();
+        wnd_ok += 1;
+        wnd_widgets += lay.total_windows;
+    }
+
+    // Boot TWO independent 30Hz deterministic GameLogic instances on real BarrenBadlands.map
+    const map_raw = try vfs.readBigSlice("Maps/BarrenBadlands/BarrenBadlands.map");
+    var mdata = try sage.map.parse(allocator, map_raw);
+    defer mdata.deinit();
+
+    var sim_a = try sage.logic.GameLogic.init(allocator, &reg, &mdata);
+    defer sim_a.deinit();
+    try sim_a.startSkirmish(.usa, .china);
+
+    var sim_b = try sage.logic.GameLogic.init(allocator, &reg, &mdata);
+    defer sim_b.deinit();
+    try sim_b.startSkirmish(.usa, .china);
+
+    // Issue identical lockstep commands at frame 10 and step 900 frames (30 full seconds of Zero Hour combat!)
+    const target_pt = mdata.start_positions[1] orelse sage.math.Vec3{ .x = 500, .y = 1000, .z = 0 };
+    for (0..900) |f| {
+        if (f == 10) {
+            for (sim_a.objects.items) |o| {
+                if (o.alive and o.owner == 0 and !o.template.is_structure and !o.template.is_dozer and !o.template.is_harvester) {
+                    const cmd = sage.logic.engine.PlayerCommand{
+                        .slot = 0,
+                        .kind = .attack_move,
+                        .unit_id = o.id,
+                        .pos = .{ .x = target_pt.x, .y = target_pt.y },
+                    };
+                    sim_a.pushCommand(cmd);
+                    sim_b.pushCommand(cmd);
+                }
+            }
+        }
+        sim_a.step();
+        sim_b.step();
+    }
+
+    const crc_a = sim_a.computeLogicCRC();
+    const crc_b = sim_b.computeLogicCRC();
+    const crc_match = (crc_a == crc_b);
+
+    try out.print("=== SAGE Deterministic 30Hz Lockstep & WND UI Audit ===\n", .{});
+    try out.print("WND UI Layouts: {d}/{d} parsed OK ({d} total UI widgets)\n", .{ wnd_ok, wnds.len, wnd_widgets });
+    try out.print("30Hz Sim (900 frames on BarrenBadlands): objects={d}, replay_cmds={d}\n", .{
+        sim_a.objects.items.len, sim_a.replay_log.items.len,
+    });
+    try out.print("  USA (slot 0):   cash=${d}, power={d}/{d}, kills={d}, losses={d}\n", .{
+        sim_a.players[0].cash, sim_a.players[0].power_produced, sim_a.players[0].power_consumed,
+        sim_a.players[0].kills, sim_a.players[0].losses,
+    });
+    try out.print("  China (slot 1): cash=${d}, power={d}/{d}, kills={d}, losses={d}\n", .{
+        sim_a.players[1].cash, sim_a.players[1].power_produced, sim_a.players[1].power_consumed,
+        sim_a.players[1].kills, sim_a.players[1].losses,
+    });
+    try out.print("LogicCRC Run A: 0x{x:0>16}\n", .{crc_a});
+    try out.print("LogicCRC Run B: 0x{x:0>16} -> {s}\n", .{ crc_b, if (crc_match) "BIT-IDENTICAL PASS" else "DESYNC FAIL" });
+    try out.flush();
+    if (!crc_match) return error.DesyncDetected;
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const allocator = init.gpa;
     g_io = init.io;
@@ -495,6 +587,10 @@ pub fn main(init: std.process.Init) !u8 {
     const audit_audio_cmd = try cli.BaseCommand.init(allocator, "audit-audio", "Verify zig-audio WAV/MP3 decoding directly from mounted .big archives");
     _ = audit_audio_cmd.setAction(auditAudioAction);
     _ = try root.addCommand(audit_audio_cmd);
+
+    const sim_test_cmd = try cli.BaseCommand.init(allocator, "sim-test", "Run 900-frame dual-instance 30Hz deterministic lockstep CRC test & WND UI audit");
+    _ = sim_test_cmd.setAction(simTestAction);
+    _ = try root.addCommand(sim_test_cmd);
 
     _ = root.setAction(statusAction);
 
