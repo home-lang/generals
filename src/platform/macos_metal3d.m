@@ -46,6 +46,7 @@ typedef struct {
     float house_color[4];
     float flash_tint[4]; // xyz = color, w = blend strength (SuperHackers decoupled flash)
     float camera_pos[4];
+    float world_bounds[4]; // xy = map world width/height, z = fog_enabled (0 or 1), w = anim_time
 } MetalUniforms3D;
 
 typedef struct {
@@ -93,6 +94,8 @@ static float g_frameSunDir[4] = { -0.45f, -0.55f, 0.70f, 0.0f };
 static float g_frameSunDiff[4] = { 0.96f, 0.91f, 0.80f, 1.0f };
 static float g_frameSunAmb[4] = { 0.42f, 0.41f, 0.39f, 1.0f };
 static float g_frameCamPos[4] = { 0, 0, 300, 1 };
+static float g_frameWorldBounds[4] = { 3100.0f, 3100.0f, 0.0f, 0.0f };
+static uint32_t g_frameFogTexId = 0;
 
 static NSString *const kShaders3DSource = @R"(
 #include <metal_stdlib>
@@ -115,6 +118,7 @@ struct Uniforms3D {
     float4 house_color;
     float4 flash_tint;
     float4 camera_pos;
+    float4 world_bounds;
 };
 
 struct V3DOut {
@@ -173,7 +177,9 @@ fragment float4 frag_w3d(V3DOut in [[stage_in]],
 fragment float4 frag_terrain(V3DOut in [[stage_in]],
                              constant Uniforms3D &u [[buffer(1)]],
                              texture2d<float> tex [[texture(0)]],
-                             sampler samp [[sampler(0)]]) {
+                             texture2d<float> fog_tex [[texture(1)]],
+                             sampler samp [[sampler(0)]],
+                             sampler fog_samp [[sampler(1)]]) {
     float4 base = tex.sample(samp, in.uv);
     float3 N = normalize(in.world_normal);
     float3 L = normalize(u.sun_dir.xyz);
@@ -181,9 +187,16 @@ fragment float4 frag_terrain(V3DOut in [[stage_in]],
 
     // Enhance steep cliff contrast & elevation warmth (authentic Generals desert/alpine look)
     float slope = clamp(1.0 - N.z, 0.0, 1.0);
-    float3 cliff_tint = mix(float3(1.0, 1.0, 1.0), float3(0.72, 0.66, 0.60), smoothstep(0.18, 0.55, slope));
+    float3 cliff_tint = mix(float3(1.0, 1.0, 1.0), float3(0.70, 0.64, 0.58), smoothstep(0.18, 0.55, slope));
     float3 albedo = base.rgb * cliff_tint * u.house_color.rgb;
     float3 lit = albedo * (u.sun_ambient.rgb * 0.92 + u.sun_diffuse.rgb * (0.20 + 0.88 * ndotl));
+
+    // Real bilinear-smoothed 3D Fog of War & Shroud projection on terrain!
+    if (u.world_bounds.z > 0.5) {
+        float2 fog_uv = clamp(in.world_pos.xy / max(u.world_bounds.xy, float2(1.0)), float2(0.0), float2(1.0));
+        float vis = fog_tex.sample(fog_samp, fog_uv).r;
+        lit *= mix(0.14, 1.0, vis);
+    }
 
     float dist = length(u.camera_pos.xyz - in.world_pos);
     float fog = clamp((dist - 1300.0) / 2800.0, 0.0, 0.45);
@@ -494,6 +507,14 @@ void metal3d_set_frame_camera(const float *view_proj_16,
     g_frameSunAmb[0] = amb_r; g_frameSunAmb[1] = amb_g; g_frameSunAmb[2] = amb_b; g_frameSunAmb[3] = 1.0f;
 }
 
+void metal3d_set_frame_fog(uint32_t fog_tex_id, float world_w, float world_h, bool fog_enabled, float anim_time) {
+    g_frameFogTexId = fog_tex_id;
+    g_frameWorldBounds[0] = world_w > 1.0f ? world_w : 3100.0f;
+    g_frameWorldBounds[1] = world_h > 1.0f ? world_h : 3100.0f;
+    g_frameWorldBounds[2] = fog_enabled ? 1.0f : 0.0f;
+    g_frameWorldBounds[3] = anim_time;
+}
+
 bool metal3d_begin_frame(Metal3DRenderer *r, void *ns_window, float clear_r, float clear_g, float clear_b) {
     if (!r || !r->layer || !r->queue) return false;
     @autoreleasepool {
@@ -568,6 +589,7 @@ void metal3d_draw_mesh(Metal3DRenderer *r, uint32_t mesh_id, uint32_t tex_id,
     u.house_color[0] = hc_r; u.house_color[1] = hc_g; u.house_color[2] = hc_b; u.house_color[3] = hc_blend;
     u.flash_tint[0] = flash_r; u.flash_tint[1] = flash_g; u.flash_tint[2] = flash_b; u.flash_tint[3] = flash_blend;
     memcpy(u.camera_pos, g_frameCamPos, sizeof(float) * 4);
+    memcpy(u.world_bounds, g_frameWorldBounds, sizeof(float) * 4);
 
     [g_curEncoder setRenderPipelineState:pipe];
     [g_curEncoder setDepthStencilState:ds];
@@ -576,6 +598,12 @@ void metal3d_draw_mesh(Metal3DRenderer *r, uint32_t mesh_id, uint32_t tex_id,
     [g_curEncoder setFragmentBytes:&u length:sizeof(u) atIndex:1];
     [g_curEncoder setFragmentTexture:tex atIndex:0];
     [g_curEncoder setFragmentSamplerState:samp atIndex:0];
+    if (is_terrain) {
+        id<MTLTexture> fogTex = (g_frameFogTexId < g_nextTexId && g_textures[g_frameFogTexId]) ? g_textures[g_frameFogTexId] : g_textures[0];
+        id<MTLSamplerState> fogSamp = (__bridge id<MTLSamplerState>)r->sampler_clamp;
+        [g_curEncoder setFragmentTexture:fogTex atIndex:1];
+        [g_curEncoder setFragmentSamplerState:fogSamp atIndex:1];
+    }
     [g_curEncoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
                              indexCount:slot->index_count
                               indexType:MTLIndexTypeUInt32

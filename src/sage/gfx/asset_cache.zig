@@ -92,6 +92,7 @@ pub extern "c" fn metal3d_draw_hud_textured(
     cr: f32, cg: f32, cb: f32, ca: f32,
 ) void;
 pub extern "c" fn metal3d_update_rgba_texture(r: *Metal3DRenderer, tex_id: u32, width: u32, height: u32, rgba: [*]const u8) void;
+pub extern "c" fn metal3d_set_frame_fog(fog_tex_id: u32, world_w: f32, world_h: f32, fog_enabled: bool, anim_time: f32) void;
 pub extern "c" fn metal3d_end_frame(r: *Metal3DRenderer) void;
 
 pub const CameoQuad = struct {
@@ -368,6 +369,30 @@ pub const AssetCache = struct {
             }
         }
         return metal3d_upload_texture(self.renderer, sz, sz, 1, 0, pixels.ptr, @intCast(pixels.len));
+    }
+
+    /// Allocates a 64x64 dynamic RGBA8 texture for real-time 3D Fog of War & Minimap Shroud!
+    pub fn createFogTexture(self: *AssetCache) u32 {
+        var init_px: [64 * 64 * 4]u8 = @splat(255);
+        return metal3d_upload_texture(self.renderer, 64, 64, 1, 0, &init_px, @intCast(init_px.len));
+    }
+
+    pub fn updateFogTexture(self: *AssetCache, fog_tex_id: u32, fog_grid: *const [64 * 64]u8) void {
+        if (fog_tex_id == 0) return;
+        var px: [64 * 64 * 4]u8 = undefined;
+        for (0..64) |gy| {
+            for (0..64) |gx| {
+                const state = fog_grid[gy * 64 + gx];
+                const vis: u8 = if (state == 2) 255 else if (state == 1) 128 else 0;
+                const off = (gy * 64 + gx) * 4;
+                px[off + 0] = vis;
+                px[off + 1] = vis;
+                px[off + 2] = vis;
+                // Alpha used when overlaying shroud directly onto the radar minimap!
+                px[off + 3] = if (state == 2) 0 else if (state == 1) 115 else 210;
+            }
+        }
+        metal3d_update_rgba_texture(self.renderer, fog_tex_id, 64, 64, &px);
     }
 
     pub fn drawModel(
