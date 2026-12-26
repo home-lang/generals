@@ -62,14 +62,22 @@ async function runTests() {
 
   console.log('[OK] Simulation tests passed (flanking, patrol, supply logistics, emergency repair)');
 
-  // 2. Live HTTP + 2-Client WebSocket Multiplayer Room E2E Test on Home Runtime
-  const srv = startOnlineServer(0);
+  // 2. Live HTTP + 2-Client WebSocket Multiplayer + Stacks Realtime + SQLite ELO E2E Test on Home Runtime
+  const srv = startOnlineServer(0, { dbPath: ':memory:' });
   try {
     const base = `http://127.0.0.1:${srv.port}`;
     const healthRes = await fetch(`${base}/api/health`);
     assert(healthRes.status === 200, 'GET /api/health should return 200');
     const health = await healthRes.json() as any;
     assert(health.ok === true && health.runtime === 'Home Runtime', 'Health must report Home Runtime');
+    assert(String(health.realtime || '').includes('Stacks Realtime'), 'Health must report Stacks Realtime');
+
+    // Verify Stacks SSE Broadcast Stream endpoint returns text/event-stream with initial snapshot
+    const sseRes = await fetch(`${base}/api/stream/lobby`);
+    assert(sseRes.status === 200, 'GET /api/stream/lobby must return 200');
+    assert((sseRes.headers.get('content-type') || '').includes('text/event-stream'), 'SSE content-type required');
+    const sseText = await sseRes.text();
+    assert(sseText.includes('connected') && sseText.includes('"event":"snapshot"'), 'SSE stream must emit connected & snapshot frame');
 
     const siteRes = await fetch(`${base}/`);
     assert(siteRes.status === 200, 'GET / marketing site should return 200');
@@ -84,10 +92,11 @@ async function runTests() {
       waitForMsg(ws2, (m) => m.type === 'welcome'),
     ]);
     assert(w1.clientId !== w2.clientId, 'Clients must receive distinct IDs');
+    assert(Array.isArray(w2.presence) && w2.presence.length >= 2, 'Stacks Presence must list both connected commanders');
 
     // Player 1 creates 1v1 PvP room
     const roomCreatedP = waitForMsg(ws1, (m) => m.type === 'room_update');
-    ws1.send(JSON.stringify({ type: 'create_room', playerName: 'Chris', faction: 'USA', mapId: 'alpine', mode: 'pvp1v1' }));
+    ws1.send(JSON.stringify({ type: 'create_room', playerName: 'Chris', faction: 'USA', mapId: 'rivers', mode: 'pvp1v1' }));
     const created = await roomCreatedP;
     const code = created.room.code;
     assert(typeof code === 'string' && code.length === 4, 'Room code must be 4 characters');
@@ -102,6 +111,19 @@ async function runTests() {
     const joined = await p2Joined;
     assert(joined.room.members.length === 2, 'Both players must be in the room');
 
+    // Test Stacks Realtime Client Whisper (Alt+Click tactical map ping)
+    const p2PingP = waitForMsg(ws2, (m) => m.type === 'whisper' && m.event === 'client-ping');
+    ws1.send(JSON.stringify({ type: 'whisper', event: 'client-ping', x: 920, y: 680, label: 'ATTACK' }));
+    const pingEv = await p2PingP;
+    assert(pingEv.data.x === 920 && pingEv.data.label === 'ATTACK', 'Whisper tactical ping must reach room members');
+
+    // Test room chat recording into Stacks Replay Buffer & HTTP replaySince catch-up
+    const p2ChatP = waitForMsg(ws2, (m) => m.type === 'chat' && m.entry?.text === 'gl hf');
+    ws1.send(JSON.stringify({ type: 'chat', text: 'gl hf' }));
+    await p2ChatP;
+    const replayJson = await (await fetch(`${base}/api/replay/presence-room.${code}?since=0`)).json() as any;
+    assert(replayJson.messages.some((m: any) => m.event === 'chat' && m.data?.text === 'gl hf'), 'Stacks Replay Buffer must retain room chat with monotonic seq');
+
     // Host launches the PvP match
     const p1Start = waitForMsg(ws1, (m) => m.type === 'match_started');
     const p2Start = waitForMsg(ws2, (m) => m.type === 'match_started');
@@ -112,7 +134,7 @@ async function runTests() {
     // Player 1 sends a live unit move command and Player 2 observes the authoritative state update
     const p1Unit = s1.state.units.find((u: any) => u.o === w1.clientId && u.t !== 'Worker');
     assert(p1Unit, 'Player 1 must have a starting combat unit');
-    ws1.send(JSON.stringify({ type: 'cmd', cmd: { type: 'move', unitIds: [p1Unit.id], x: 900, y: 700 } }));
+    ws1.send(JSON.stringify({ type: 'cmd', cmd: { type: 'move', unitIds: [p1Unit.id], x: 1400, y: 700 } }));
 
     const liveSnap = await waitForMsg(ws2, (m) => {
       if (m.type !== 'state') return false;
@@ -121,9 +143,22 @@ async function runTests() {
     });
     assert(liveSnap.state.tick > 0, 'Live 20Hz authoritative state must broadcast to opponent');
 
+    // Player 2 surrenders -> triggers match completion & SQLite ELO leaderboard persistence!
+    const endSnapP = waitForMsg(ws1, (m) => m.type === 'state' && m.state.winnerTeam !== null);
+    ws2.send(JSON.stringify({ type: 'cmd', cmd: { type: 'surrender' } }));
+    const endSnap = await endSnapP;
+    assert(endSnap.state.winnerName === 'Chris', 'Chris must win when Rival surrenders');
+
+    // Wait 80ms for loop to persist to SQLite, then verify /api/leaderboard and /api/matches
+    await new Promise((r) => setTimeout(r, 80));
+    const lbJson = await (await fetch(`${base}/api/leaderboard`)).json() as any;
+    const matchesJson = await (await fetch(`${base}/api/matches`)).json() as any;
+    assert(lbJson.leaderboard.some((c: any) => c.name === 'Chris' && c.wins === 1 && c.elo > 1200), 'SQLite ELO leaderboard must record winner');
+    assert(matchesJson.matches.length >= 1 && matchesJson.matches[0].winnerName === 'Chris', 'SQLite match history must record match');
+
     ws1.close();
     ws2.close();
-    console.log(`[OK] E2E multiplayer WebSocket test passed on Home Runtime (Room ${code}, tick ${liveSnap.state.tick})`);
+    console.log(`[OK] E2E Stacks Realtime + SQLite ELO multiplayer test passed on Home Runtime (Room ${code}, Chris ELO ${lbJson.leaderboard[0].elo})`);
   } finally {
     srv.stop();
   }

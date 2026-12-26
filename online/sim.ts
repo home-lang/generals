@@ -384,7 +384,8 @@ export type PlayerCommand =
   | { type: 'repair_bld'; bldId: number }
   | { type: 'sell_bld'; bldId: number }
   | { type: 'upgrade'; kind: 'armor' | 'weapon' | 'supply' }
-  | { type: 'power'; kind: PowerKind; x: number; y: number };
+  | { type: 'power'; kind: PowerKind; x: number; y: number }
+  | { type: 'surrender' };
 
 const BASE_ANCHORS: Array<{ x: number; y: number; dx: number; dy: number }> = [
   { x: 120, y: 140, dx: 1, dy: 1 },
@@ -930,6 +931,20 @@ export class GeneralsMatchSim {
         }
         break;
       }
+      case 'surrender': {
+        // Destroy all structures of surrendering commander & trigger clean victory check
+        for (let bi = this.buildings.length - 1; bi >= 0; bi--) {
+          if (this.buildings[bi].ownerId === p.id) {
+            const b = this.buildings[bi];
+            this.frameEvents.push({ kind: 'Explosion', x: b.x + b.w * 0.5, y: b.y + b.h * 0.5, r: 46 });
+            this.buildings.splice(bi, 1);
+          }
+        }
+        p.alive = false;
+        this.recalcPower();
+        this.checkVictory();
+        break;
+      }
     }
   }
 
@@ -1123,9 +1138,31 @@ export class GeneralsMatchSim {
         u.hp = Math.min(u.maxHp, u.hp + (u.vet >= 3 ? 8 : 3) * dt);
       }
 
-      // Movement
-      const dx = u.tx - u.x;
-      const dy = u.ty - u.y;
+      // Movement (with Twin Rivers bridge steering so ground units smoothly cross via the 3 bridges!)
+      let moveTx = u.tx;
+      let moveTy = u.ty;
+      if (this.mapId === 'rivers' && !u.isAircraft) {
+        const riverX = 950;
+        const crossing = (u.x < 915 && u.tx > 985) || (u.x > 985 && u.tx < 915);
+        if (crossing) {
+          const bridgesY = [290, 685, 1070];
+          let bestBY = bridgesY[1];
+          let bestBD = 1e9;
+          for (const by of bridgesY) {
+            const d = Math.abs(u.y - by) + Math.abs(u.ty - by) * 0.45;
+            if (d < bestBD) { bestBD = d; bestBY = by; }
+          }
+          if (Math.abs(u.y - bestBY) > 26) {
+            moveTx = u.x < riverX ? 885 : 1015;
+            moveTy = bestBY;
+          } else {
+            moveTx = u.x < riverX ? 1020 : 880;
+            moveTy = bestBY;
+          }
+        }
+      }
+      const dx = moveTx - u.x;
+      const dy = moveTy - u.y;
       const dist = Math.hypot(dx, dy);
       if (dist > 2.5) {
         u.angle = Math.atan2(dy, dx);
@@ -1133,8 +1170,8 @@ export class GeneralsMatchSim {
         const dmgMult = armored && u.hp < u.maxHp * 0.35 ? 0.85 : 1.0;
         const step = u.speed * dmgMult * dt;
         if (step >= dist) {
-          u.x = u.tx;
-          u.y = u.ty;
+          u.x = moveTx;
+          u.y = moveTy;
         } else {
           u.x += (dx / dist) * step;
           u.y += (dy / dist) * step;

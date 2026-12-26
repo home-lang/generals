@@ -106,6 +106,10 @@
   let localEffects = []; // { kind, x, y, x2, y2, r, text, color, life, maxLife }
   let craters = []; // { x, y, r, age }
   let treads = []; // { x, y, a, hw, age }
+  let teamPings = []; // { x, y, from, label, life, maxLife }
+  let lastFeedSeq = 0;
+  let feedItems = [];
+  let pingIntervalId = null;
 
   // Lobby config state
   const cfg = { faction: 'USA', mapId: 'desert', mode: 'solo', difficulty: 'Normal' };
@@ -141,6 +145,22 @@
   wireSeg('mode-picker', 'mode');
   wireSeg('diff-picker', 'difficulty');
 
+  // Stacks Realtime Hub tabs (Rooms / Online Presence / ELO Leaderboard / Live Feed)
+  document.querySelectorAll('.hub-tab').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      const target = tab.dataset.tab;
+      document.querySelectorAll('.hub-tab').forEach((t) => t.classList.toggle('is-active', t === tab));
+      ['rooms', 'presence', 'leaderboard', 'feed'].forEach((k) => {
+        const pane = $(`pane-${k}`);
+        if (pane) pane.hidden = k !== target;
+      });
+    });
+  });
+
+  $('player-name').addEventListener('change', () => {
+    sendWs({ type: 'identify', playerName: $('player-name').value, faction: cfg.faction });
+  });
+
   function sendWs(payload) {
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(payload));
@@ -155,9 +175,15 @@
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     ws = new WebSocket(`${proto}//${location.host}/ws`);
     ws.onopen = () => {
-      $('conn-pill').textContent = 'Connected: Home Runtime';
+      $('conn-pill').textContent = 'Connected: Home + Stacks';
       $('conn-pill').classList.add('is-online');
-      setInterval(() => sendWs({ type: 'ping', t: performance.now() }), 2500);
+      sendWs({ type: 'identify', playerName: $('player-name').value, faction: cfg.faction });
+      if (lastFeedSeq > 0) {
+        sendWs({ type: 'resume', channel: 'battle-feed', since: lastFeedSeq });
+      }
+      if (!pingIntervalId) {
+        pingIntervalId = setInterval(() => sendWs({ type: 'ping', t: performance.now() }), 2500);
+      }
     };
     ws.onclose = () => {
       $('conn-pill').textContent = 'Reconnecting...';
@@ -168,6 +194,62 @@
       const msg = JSON.parse(e.data);
       handleMessage(msg);
     };
+  }
+
+  function renderPresenceList(members) {
+    const list = $('presence-list');
+    const pill = $('presence-pill');
+    const count = members ? members.length : 0;
+    if (pill) pill.textContent = `Online: ${count}`;
+    if (!list) return;
+    if (!members || members.length === 0) {
+      list.innerHTML = '<p class="empty-msg">No commanders online.</p>';
+      return;
+    }
+    list.innerHTML = members
+      .map(
+        (m) =>
+          `<div class="room-card"><div><strong><span class="status-dot"></span>${m.name}</strong><span class="mono">${m.status.toUpperCase()}${m.roomCode ? ` [${m.roomCode}]` : ''}</span></div><strong class="mono" style="color:${FACTION_COLORS[m.faction] || '#fff'}">${m.faction}</strong></div>`
+      )
+      .join('');
+  }
+
+  function renderLeaderboard(board, matches) {
+    const list = $('leaderboard-list');
+    if (!list) return;
+    const rows = [];
+    if (board && board.length > 0) {
+      board.forEach((c, i) => {
+        rows.push(
+          `<div class="room-card"><div><strong>#${i + 1} ${c.name}</strong><span class="mono">${c.wins}W-${c.losses}L | KILLS:${c.kills} | FLANKS:${c.flanks}</span></div><span class="mono elo-badge">${c.elo} ELO</span></div>`
+        );
+      });
+    } else {
+      rows.push('<p class="empty-msg">No ranked matches recorded yet. Finish a skirmish or PvP battle to claim #1 ELO!</p>');
+    }
+    if (matches && matches.length > 0) {
+      rows.push('<p class="hub-caption mono" style="margin-top:8px">RECENT BATTLES</p>');
+      matches.slice(0, 5).forEach((m) => {
+        rows.push(
+          `<div class="room-card"><div><strong>${m.winnerName} won ${m.mapId.toUpperCase()}</strong><span class="mono">${m.mode.toUpperCase()} | ${m.durationSec}s | ROOM ${m.roomCode}</span></div></div>`
+        );
+      });
+    }
+    list.innerHTML = rows.join('');
+  }
+
+  function renderFeedList() {
+    const list = $('feed-list');
+    if (!list) return;
+    if (feedItems.length === 0) {
+      list.innerHTML = '<p class="empty-msg">Live battle events, superweapons, and victories stream here.</p>';
+      return;
+    }
+    list.innerHTML = feedItems
+      .slice(-12)
+      .reverse()
+      .map((f) => `<div class="room-card"><div><strong>${f.text}</strong><span class="mono">${(f.kind || 'match').toUpperCase()}</span></div></div>`)
+      .join('');
   }
 
   function renderRoomsList(rooms) {
@@ -241,12 +323,46 @@
     if (msg.type === 'welcome') {
       clientId = msg.clientId;
       renderRoomsList(msg.rooms);
+      renderPresenceList(msg.presence);
+      renderLeaderboard(msg.leaderboard, msg.recentMatches);
+      if (Array.isArray(msg.feed)) {
+        feedItems = msg.feed.slice(-15);
+        renderFeedList();
+      }
     } else if (msg.type === 'pong') {
       const ms = Math.max(1, Math.round(performance.now() - msg.t));
       $('ping-pill').textContent = `${ms} ms`;
       $('hud-ping').textContent = `${ms}ms`;
     } else if (msg.type === 'rooms') {
       renderRoomsList(msg.rooms);
+      if (msg.presence) renderPresenceList(msg.presence);
+      if (msg.leaderboard) renderLeaderboard(msg.leaderboard, msg.recentMatches);
+    } else if (msg.type === 'channel_event') {
+      if (msg.channel === 'battle-feed' && msg.seq) lastFeedSeq = Math.max(lastFeedSeq, msg.seq);
+      if (msg.channel === 'presence-lobby') {
+        if (msg.event === 'rooms_updated' && msg.data) {
+          renderRoomsList(msg.data.rooms);
+          renderPresenceList(msg.data.presence);
+        } else if (msg.event.startsWith('presence:') && msg.data?.members) {
+          renderPresenceList(msg.data.members);
+        } else if (msg.event === 'leaderboard_updated' && msg.data) {
+          renderLeaderboard(msg.data.leaderboard, msg.data.recentMatches);
+        }
+      } else if (msg.channel === 'battle-feed' && msg.event === 'feed_entry' && msg.data) {
+        feedItems.push(msg.data);
+        if (feedItems.length > 24) feedItems.shift();
+        renderFeedList();
+      }
+    } else if (msg.type === 'replay' && Array.isArray(msg.messages)) {
+      for (const m of msg.messages) {
+        if (m.seq) lastFeedSeq = Math.max(lastFeedSeq, m.seq);
+        if (m.channel === 'battle-feed' && m.data) feedItems.push(m.data);
+      }
+      renderFeedList();
+    } else if (msg.type === 'whisper' && msg.event === 'client-ping' && msg.data) {
+      teamPings.push({ x: msg.data.x, y: msg.data.y, from: msg.data.from, label: msg.data.label || 'PING', life: 4.0, maxLife: 4.0 });
+      showEva(`TACTICAL PING FROM ${msg.data.from.toUpperCase()}`);
+      playTone(860, 0.14, 'sine', 0.08);
     } else if (msg.type === 'room_update') {
       currentRoom = msg.room;
       if (currentRoom.status === 'lobby') {
@@ -262,6 +378,8 @@
       $('lobby-screen').hidden = false;
       $('debrief-modal').hidden = true;
       renderRoomsList(msg.rooms);
+      if (msg.presence) renderPresenceList(msg.presence);
+      if (msg.leaderboard) renderLeaderboard(msg.leaderboard, msg.recentMatches);
     } else if (msg.type === 'chat') {
       appendChatLine(msg.entry);
     } else if (msg.type === 'error') {
@@ -398,6 +516,15 @@
   });
 
   // Top HUD buttons
+  $('hud-ping-mode-btn').addEventListener('click', () => {
+    placingBld = null;
+    modeCursor = 'ping';
+    showEva('TACTICAL PING: CLICK MAP OR MINIMAP TO ALERT TEAM');
+  });
+  $('hud-gg-btn').addEventListener('click', () => {
+    if (!snap || snap.winnerTeam !== null) return;
+    sendCmd({ type: 'surrender' });
+  });
   $('hud-fog-btn').addEventListener('click', () => {
     fogEnabled = !fogEnabled;
     $('hud-fog-btn').textContent = fogEnabled ? 'FOG: ON' : 'FOG: OFF';
@@ -635,6 +762,11 @@
     }
 
     if (e.button === 0) {
+      if (e.altKey || modeCursor === 'ping') {
+        sendWs({ type: 'whisper', event: 'client-ping', x: wx, y: wy, label: 'ATTACK' });
+        modeCursor = null;
+        return;
+      }
       if (placingBld) {
         sendCmd({ type: 'build', bldType: placingBld, x: wx, y: wy });
         if (!e.shiftKey) placingBld = null;
@@ -656,12 +788,20 @@
         return;
       }
 
-      // Click own unit, own building, or start box drag
+      // Click own unit (double-click selects all visible of same type!), own building, or start box drag
       const clickedU = snap.units.find((u) => u.o === clientId && Math.hypot(u.x - wx, u.y - wy) <= Math.max(16, u.s * 0.65));
       if (clickedU) {
         selectedBldId = null;
         if (!e.shiftKey) selectedUnitIds.clear();
-        selectedUnitIds.add(clickedU.id);
+        if (e.detail >= 2) {
+          for (const o of snap.units) {
+            if (o.o === clientId && o.t === clickedU.t && o.x >= camX && o.x <= camX + canvas.width && o.y >= camY && o.y <= camY + canvas.height) {
+              selectedUnitIds.add(o.id);
+            }
+          }
+        } else {
+          selectedUnitIds.add(clickedU.id);
+        }
         refreshHudUI();
         return;
       }
@@ -834,6 +974,8 @@
       craters = craters.filter((c) => c.age < 35);
       for (const ef of localEffects) ef.life -= dt;
       localEffects = localEffects.filter((ef) => ef.life > 0);
+      for (const tp of teamPings) tp.life -= dt;
+      teamPings = teamPings.filter((tp) => tp.life > 0);
 
       drawBattlefield();
       drawMinimap();
@@ -1212,6 +1354,47 @@
       }
     }
 
+    // Stacks Realtime Whisper Tactical Map Pings
+    for (const tp of teamPings) {
+      const fade = tp.life / tp.maxLife;
+      const pulseR = 12 + ((1 - (tp.life % 1)) * 34);
+      ctx.strokeStyle = `rgba(229,166,35,${fade})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(tp.x, tp.y, pulseR, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = `rgba(229,166,35,${fade})`;
+      ctx.font = 'bold 11px JetBrains Mono';
+      ctx.textAlign = 'center';
+      ctx.fillText(`${tp.label}: ${tp.from}`, tp.x, tp.y - 18);
+    }
+
+    // Hover tactical counter / flank badge on visible enemy units!
+    const hwx = mouseX + camX;
+    const hwy = mouseY + camY;
+    const meNow = getMe();
+    if (meNow && selectedUnitIds.size > 0) {
+      const hov = snap.units.find((u) => u.tm !== meNow.team && isVisible(u.x, u.y) && Math.hypot(u.x - hwx, u.y - hwy) <= Math.max(18, u.s * 0.7));
+      if (hov) {
+        const myUnit = snap.units.find((u) => selectedUnitIds.has(u.id) && u.t !== 'Worker');
+        let tag = `${hov.f} ${hov.t.toUpperCase()} (${hov.hp}/${hov.mhp})`;
+        if (myUnit) {
+          const dx = hov.x - myUnit.x;
+          const dy = hov.y - myUnit.y;
+          const len = Math.hypot(dx, dy) || 1;
+          const dot = (dx / len) * Math.cos(hov.a) + (dy / len) * Math.sin(hov.a);
+          if (hov.t !== 'Infantry' && hov.t !== 'Worker' && !hov.air && dot > 0.45) tag += ' [FLANK +35%]';
+        }
+        ctx.font = 'bold 11px JetBrains Mono';
+        const tw = ctx.measureText(tag).width + 14;
+        ctx.fillStyle = 'rgba(11,13,17,0.92)';
+        ctx.fillRect(hov.x - tw * 0.5, hov.y - hov.s * 0.5 - 32, tw, 18);
+        ctx.fillStyle = '#f05248';
+        ctx.fillRect(hov.x - tw * 0.5, hov.y - hov.s * 0.5 - 32, tw, 2);
+        ctx.fillStyle = '#eef1f6';
+        ctx.textAlign = 'center';
+        ctx.fillText(tag, hov.x, hov.y - hov.s * 0.5 - 19);
+      }
+    }
+
     // Drag selection box
     if (dragBox) {
       const x = Math.min(dragBox.x1, dragBox.x2);
@@ -1276,6 +1459,11 @@
       mmCtx.strokeStyle = ap.k === 'EmergencyRepair' ? '#2ee66b' : ap.k === 'SpySatellite' ? '#38c9f5' : '#ff7b24';
       mmCtx.lineWidth = 1.5;
       mmCtx.beginPath(); mmCtx.arc(ap.x * sx, ap.y * sy, ap.r * sx, 0, Math.PI * 2); mmCtx.stroke();
+    }
+    for (const tp of teamPings) {
+      mmCtx.strokeStyle = '#e5a623';
+      mmCtx.lineWidth = 2;
+      mmCtx.beginPath(); mmCtx.arc(tp.x * sx, tp.y * sy, 6 + (1 - (tp.life % 1)) * 10, 0, Math.PI * 2); mmCtx.stroke();
     }
     // Viewport rectangle
     mmCtx.strokeStyle = '#ffffff';

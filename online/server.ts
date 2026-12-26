@@ -1,5 +1,8 @@
-// C&C Generals: Zero Hour — Online Multiplayer Server powered by Home Runtime
-// Supports live PvP (1v1, 1v1v1 FFA), Co-op vs AI, Solo Skirmish, Lobby Browser, Room Codes, and 20Hz WebSocket state sync.
+// C&C Generals: Zero Hour — Online Multiplayer Server powered by Home Runtime + Stacks Realtime
+// Features:
+// - Stacks Realtime Channels (`presence-lobby`, `presence-room.<CODE>`, `battle-feed`), Replay Buffer (`replaySince`),
+//   Client Whispers (`client-ping` tactical map beacons), SSE Live Broadcasts (`/api/stream/lobby`), & Rate Limiting.
+// - SQLite Persistent ELO Leaderboard & Match History (`bun:sqlite` via `GeneralsStore`).
 
 import { readFileSync, existsSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
@@ -12,10 +15,13 @@ import {
   type PlayerCommand,
   type PlayerSlotConfig,
 } from './sim.ts';
+import { StacksRealtimeHub } from './realtime.ts';
+import { GeneralsStore } from './store.ts';
 
 interface ClientMeta {
   clientId: string;
   name: string;
+  faction: Faction;
   roomCode: string | null;
 }
 
@@ -39,6 +45,7 @@ interface GameRoom {
   members: Map<string, RoomMember>;
   sim: GeneralsMatchSim | null;
   chat: Array<{ from: string; text: string; ts: number }>;
+  recorded: boolean;
   createdAt: number;
 }
 
@@ -107,10 +114,16 @@ function validMode(v: unknown): MatchMode {
   return v === 'pvp1v1' || v === 'ffa3' || v === 'coop2v1' ? v : 'solo';
 }
 
-export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
+export function startOnlineServer(
+  port = Number(process.env.PORT || 4173),
+  opts?: { dbPath?: string }
+) {
   const startedAt = Date.now();
   const rooms = new Map<string, GameRoom>();
   const sockets = new Map<string, any>();
+  const hub = new StacksRealtimeHub({ maxPerChannel: 120, ttlMs: 10 * 60_000 });
+  const dbPath = opts?.dbPath ?? join(ROOT_DIR, 'online', 'data', 'generals.sqlite');
+  const store = new GeneralsStore(dbPath);
   let clientSeq = 1;
 
   const listPublicRooms = () =>
@@ -125,6 +138,18 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
       maxPlayers: r.mode === 'solo' ? 1 : r.mode === 'pvp1v1' ? 2 : 3,
       spectators: [...r.members.values()].filter((m) => m.spectator).length,
     }));
+
+  const broadcastLobbySnapshot = () => {
+    hub.channel('lobby').presence('rooms_updated', {
+      rooms: listPublicRooms(),
+      onlinePlayers: sockets.size,
+      presence: hub.getPresence('lobby'),
+    });
+  };
+
+  const emitBattleFeed = (text: string, kind: 'match' | 'power' | 'victory' = 'match') => {
+    hub.channel('battle-feed').public('feed_entry', { text, kind, ts: Date.now() });
+  };
 
   const send = (ws: any, payload: unknown) => {
     try {
@@ -166,14 +191,20 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
     },
   });
 
-  const leaveCurrentRoom = (meta: ClientMeta) => {
+  const leaveCurrentRoom = (meta: ClientMeta, ws?: any) => {
     if (!meta.roomCode) return;
-    const room = rooms.get(meta.roomCode);
+    const code = meta.roomCode;
+    const room = rooms.get(code);
     meta.roomCode = null;
+    if (ws) hub.unsubscribe(ws, `presence-room.${code}`);
+    hub.leavePresence(`room.${code}`, meta.clientId);
+    hub.updatePresence('lobby', meta.clientId, { status: 'lobby', roomCode: null });
+
     if (!room) return;
     room.members.delete(meta.clientId);
     if (room.members.size === 0) {
-      rooms.delete(room.code);
+      rooms.delete(code);
+      broadcastLobbySnapshot();
       return;
     }
     if (room.hostId === meta.clientId) {
@@ -181,6 +212,7 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
       if (nextHost) room.hostId = nextHost.clientId;
     }
     broadcastRoom(room, roomInfoPayload(room));
+    broadcastLobbySnapshot();
   };
 
   const startRoomMatch = (room: GameRoom) => {
@@ -195,6 +227,7 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
       const team = room.mode === 'coop2v1' ? 1 : i + 1;
       h.team = team;
       slots.push({ id: h.clientId, name: h.name, faction: h.faction, team, isAI: false });
+      hub.updatePresence('lobby', h.clientId, { status: 'playing', roomCode: room.code });
     });
 
     const pickUnusedFaction = (): Faction => {
@@ -223,8 +256,11 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
 
     room.sim = new GeneralsMatchSim(room.mapId, room.difficulty, room.mode, slots);
     room.status = 'playing';
+    room.recorded = false;
     broadcastRoom(room, roomInfoPayload(room));
     broadcastRoom(room, { type: 'match_started', state: room.sim.getSnapshot() });
+    broadcastLobbySnapshot();
+    emitBattleFeed(`${room.name} [${room.code}] launched on ${room.mapId.toUpperCase()} (${room.mode.toUpperCase()})`, 'match');
   };
 
   // Authoritative 20Hz simulation loop across all active rooms
@@ -235,9 +271,38 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
       room.sim.step(TICK_MS / 1000);
       const snap = room.sim.getSnapshot();
       broadcastRoom(room, { type: 'state', state: snap });
-      if (snap.winnerTeam !== null) {
+
+      if (snap.winnerTeam !== null && !room.recorded) {
+        room.recorded = true;
         room.status = 'ended';
+        const matchId = store.recordMatch({
+          roomCode: room.code,
+          mapId: room.mapId,
+          mode: room.mode,
+          difficulty: room.difficulty,
+          winnerName: snap.winnerName || 'Draw',
+          durationSec: snap.time,
+          players: snap.players.map((p) => ({
+            name: p.name,
+            faction: p.faction,
+            isAI: p.isAI,
+            kills: p.kills,
+            losses: p.losses,
+            flanks: p.flanks,
+            razed: p.razed,
+            won: p.team === snap.winnerTeam,
+          })),
+        });
         broadcastRoom(room, roomInfoPayload(room));
+        broadcastLobbySnapshot();
+        emitBattleFeed(
+          `${snap.winnerName || 'Commander'} won ${room.mapId.toUpperCase()} (${room.mode.toUpperCase()}) in ${Math.round(snap.time)}s [#${matchId}]`,
+          'victory'
+        );
+        hub.channel('lobby').presence('leaderboard_updated', {
+          leaderboard: store.getLeaderboard(12),
+          recentMatches: store.getRecentMatches(8),
+        });
       }
     }
   }, TICK_MS);
@@ -251,7 +316,7 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
       if (pathname === '/ws') {
         const clientId = `p${clientSeq++}`;
         const ok = srv.upgrade(req, {
-          data: { clientId, name: `Commander ${clientSeq - 1}`, roomCode: null },
+          data: { clientId, name: `Commander ${clientSeq - 1}`, faction: 'USA', roomCode: null },
         });
         if (ok) return;
         return new Response('WebSocket upgrade failed', { status: 400 });
@@ -262,6 +327,7 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
           ok: true,
           game: 'Generals Zero Hour Online',
           runtime: 'Home Runtime',
+          realtime: 'Stacks Realtime Channels + Replay Buffer + SSE',
           rooms: rooms.size,
           onlinePlayers: sockets.size,
           uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
@@ -269,7 +335,49 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
       }
 
       if (pathname === '/api/rooms') {
-        return Response.json({ rooms: listPublicRooms() });
+        return Response.json({
+          rooms: listPublicRooms(),
+          presence: hub.getPresence('lobby'),
+        });
+      }
+
+      if (pathname === '/api/leaderboard') {
+        return Response.json({ leaderboard: store.getLeaderboard(15) });
+      }
+
+      if (pathname === '/api/matches') {
+        return Response.json({ matches: store.getRecentMatches(12) });
+      }
+
+      // Stacks Realtime Replay Buffer HTTP endpoint: GET /api/replay/:channel?since=SEQ
+      if (pathname.startsWith('/api/replay/')) {
+        const ch = decodeURIComponent(pathname.slice('/api/replay/'.length));
+        const since = Number(url.searchParams.get('since') || '0');
+        return Response.json({
+          channel: ch,
+          since,
+          messages: hub.replaySince(ch, Number.isFinite(since) ? since : 0),
+        });
+      }
+
+      // Stacks Realtime SSE live broadcast stream for marketing site + lobby!
+      if (pathname === '/api/stream/lobby') {
+        const lastEventId = Number(req.headers.get('last-event-id') || url.searchParams.get('since') || '0');
+        return hub.createBroadcastResponse({
+          channels: ['presence-lobby', 'battle-feed'],
+          lastEventId,
+          initialEvent: {
+            event: 'snapshot',
+            data: {
+              rooms: listPublicRooms(),
+              onlinePlayers: sockets.size,
+              presence: hub.getPresence('lobby'),
+              feed: hub.replaySince('battle-feed', 0).slice(-8).map((m) => m.data),
+              leaderboard: store.getLeaderboard(8),
+            },
+          },
+          signal: req.signal,
+        });
       }
 
       // Online Web RTS Client routes
@@ -288,38 +396,99 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
     },
     websocket: {
       open(ws) {
-        sockets.set(ws.data.clientId, ws);
+        const meta = ws.data;
+        sockets.set(meta.clientId, ws);
+        hub.subscribe(ws, 'presence-lobby');
+        hub.subscribe(ws, 'battle-feed');
+        const presence = hub.joinPresence('lobby', {
+          id: meta.clientId,
+          name: meta.name,
+          faction: meta.faction,
+          status: 'lobby',
+          roomCode: null,
+          joinedAt: Date.now(),
+        });
         send(ws, {
           type: 'welcome',
-          clientId: ws.data.clientId,
+          clientId: meta.clientId,
           runtime: 'Home Runtime',
+          realtime: 'Stacks Realtime',
           rooms: listPublicRooms(),
+          presence,
+          leaderboard: store.getLeaderboard(12),
+          recentMatches: store.getRecentMatches(8),
+          feed: hub.replaySince('battle-feed', 0).slice(-10).map((m) => m.data),
         });
       },
       message(ws, raw) {
+        const meta = ws.data;
+        if (!hub.allowMessage(meta.clientId)) {
+          send(ws, { type: 'error', message: 'Rate limit exceeded. Slow down commands.' });
+          return;
+        }
         let msg: any;
         try {
           msg = JSON.parse(String(raw));
         } catch {
           return;
         }
-        const meta = ws.data;
 
         switch (msg.type) {
           case 'ping':
             send(ws, { type: 'pong', t: msg.t });
             break;
 
+          case 'identify': {
+            meta.name = sanitizeName(msg.playerName, meta.name);
+            if (msg.faction) meta.faction = validFaction(msg.faction);
+            hub.updatePresence('lobby', meta.clientId, { name: meta.name, faction: meta.faction });
+            break;
+          }
+
           case 'list_rooms':
-            send(ws, { type: 'rooms', rooms: listPublicRooms() });
+            send(ws, {
+              type: 'rooms',
+              rooms: listPublicRooms(),
+              presence: hub.getPresence('lobby'),
+              leaderboard: store.getLeaderboard(12),
+              recentMatches: store.getRecentMatches(8),
+            });
             break;
 
+          // Stacks Replay Buffer catch-up on reconnect!
+          case 'resume': {
+            const ch = String(msg.channel || 'battle-feed');
+            const since = Number(msg.since || 0);
+            const missed = hub.replaySince(ch, Number.isFinite(since) ? since : 0);
+            send(ws, { type: 'replay', channel: ch, messages: missed });
+            break;
+          }
+
+          // Stacks Client Whisper (tactical map pings: Alt+Click or [P] ping!)
+          case 'whisper': {
+            if (!meta.roomCode) return;
+            const roomCh = `presence-room.${meta.roomCode}`;
+            const eventName = String(msg.event || 'client-ping');
+            const payload = {
+              from: meta.name,
+              fromId: meta.clientId,
+              x: Number(msg.x || 0),
+              y: Number(msg.y || 0),
+              label: String(msg.label || 'PING').slice(0, 16),
+              ts: Date.now(),
+            };
+            // Deliver to everyone in the room including sender so all teammates see the beacon
+            hub.whisper(roomCh, eventName, payload);
+            break;
+          }
+
           case 'create_room': {
-            leaveCurrentRoom(meta);
+            leaveCurrentRoom(meta, ws);
             meta.name = sanitizeName(msg.playerName, meta.name);
             const code = makeRoomCode(rooms);
             const mode = validMode(msg.mode);
             const faction = validFaction(msg.faction);
+            meta.faction = faction;
             const room: GameRoom = {
               code,
               name: sanitizeName(msg.roomName, `${meta.name}'s Skirmish`),
@@ -330,7 +499,8 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
               status: 'lobby',
               members: new Map(),
               sim: null,
-              chat: [{ from: 'SYSTEM', text: `Room ${code} created on Home Runtime.`, ts: Date.now() }],
+              chat: [{ from: 'SYSTEM', text: `Room ${code} created on Home Runtime + Stacks Realtime.`, ts: Date.now() }],
+              recorded: false,
               createdAt: Date.now(),
             };
             room.members.set(meta.clientId, {
@@ -343,7 +513,18 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
             });
             rooms.set(code, room);
             meta.roomCode = code;
+            hub.subscribe(ws, `presence-room.${code}`);
+            hub.joinPresence(`room.${code}`, {
+              id: meta.clientId,
+              name: meta.name,
+              faction,
+              status: 'staging',
+              roomCode: code,
+              joinedAt: Date.now(),
+            });
+            hub.updatePresence('lobby', meta.clientId, { name: meta.name, faction, status: 'staging', roomCode: code });
             send(ws, roomInfoPayload(room));
+            broadcastLobbySnapshot();
             if (msg.autoStart) startRoomMatch(room);
             break;
           }
@@ -355,7 +536,7 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
               send(ws, { type: 'error', message: `Room ${code || '?'} not found.` });
               return;
             }
-            leaveCurrentRoom(meta);
+            leaveCurrentRoom(meta, ws);
             meta.name = sanitizeName(msg.playerName, meta.name);
             const maxPlayers = room.mode === 'solo' ? 1 : room.mode === 'pvp1v1' ? 2 : 3;
             const currentPlayers = [...room.members.values()].filter((m) => !m.spectator).length;
@@ -365,6 +546,7 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
             const picked: Faction = !taken.has(desired)
               ? desired
               : (['USA', 'China', 'GLA'] as Faction[]).find((f) => !taken.has(f)) ?? desired;
+            meta.faction = picked;
 
             room.members.set(meta.clientId, {
               clientId: meta.clientId,
@@ -375,12 +557,28 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
               ws,
             });
             meta.roomCode = code;
+            hub.subscribe(ws, `presence-room.${code}`);
+            hub.joinPresence(`room.${code}`, {
+              id: meta.clientId,
+              name: meta.name,
+              faction: picked,
+              status: spectator ? 'spectating' : 'staging',
+              roomCode: code,
+              joinedAt: Date.now(),
+            });
+            hub.updatePresence('lobby', meta.clientId, {
+              name: meta.name,
+              faction: picked,
+              status: spectator ? 'spectating' : 'staging',
+              roomCode: code,
+            });
             room.chat.push({
               from: 'SYSTEM',
               text: `${meta.name} joined${spectator ? ' as spectator' : ''}.`,
               ts: Date.now(),
             });
             broadcastRoom(room, roomInfoPayload(room));
+            broadcastLobbySnapshot();
             if (room.sim) {
               send(ws, { type: 'match_started', state: room.sim.getSnapshot() });
             }
@@ -388,8 +586,14 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
           }
 
           case 'leave_room':
-            leaveCurrentRoom(meta);
-            send(ws, { type: 'left_room', rooms: listPublicRooms() });
+            leaveCurrentRoom(meta, ws);
+            send(ws, {
+              type: 'left_room',
+              rooms: listPublicRooms(),
+              presence: hub.getPresence('lobby'),
+              leaderboard: store.getLeaderboard(12),
+              recentMatches: store.getRecentMatches(8),
+            });
             break;
 
           case 'set_config': {
@@ -397,13 +601,18 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
             const room = rooms.get(meta.roomCode);
             if (!room || room.status !== 'lobby') return;
             const mem = room.members.get(meta.clientId);
-            if (mem && msg.faction) mem.faction = validFaction(msg.faction);
+            if (mem && msg.faction) {
+              mem.faction = validFaction(msg.faction);
+              meta.faction = mem.faction;
+              hub.updatePresence('lobby', meta.clientId, { faction: mem.faction });
+            }
             if (room.hostId === meta.clientId) {
               if (msg.mapId) room.mapId = validMap(msg.mapId);
               if (msg.difficulty) room.difficulty = validDifficulty(msg.difficulty);
               if (msg.mode) room.mode = validMode(msg.mode);
             }
             broadcastRoom(room, roomInfoPayload(room));
+            broadcastLobbySnapshot();
             break;
           }
 
@@ -424,6 +633,8 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
             const entry = { from: meta.name, text, ts: Date.now() };
             room.chat.push(entry);
             if (room.chat.length > 40) room.chat.shift();
+            // Record room chat in Stacks Realtime Replay Buffer for reconnect catch-up!
+            hub.channel(`room.${room.code}`).presence('chat', entry);
             broadcastRoom(room, { type: 'chat', entry });
             break;
           }
@@ -434,14 +645,23 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
             if (!room || room.status !== 'playing' || !room.sim) return;
             const mem = room.members.get(meta.clientId);
             if (!mem || mem.spectator) return;
-            room.sim.applyCommand(meta.clientId, msg.cmd as PlayerCommand);
+            const cmd = msg.cmd as PlayerCommand;
+            if (cmd.type === 'power' && cmd.kind === 'FactionStrike') {
+              emitBattleFeed(`${meta.name} launched a ${mem.faction} Superweapon Strike in [${room.code}]!`, 'power');
+            }
+            room.sim.applyCommand(meta.clientId, cmd);
             break;
           }
         }
       },
       close(ws) {
-        sockets.delete(ws.data.clientId);
-        leaveCurrentRoom(ws.data);
+        const meta = ws.data;
+        sockets.delete(meta.clientId);
+        leaveCurrentRoom(meta, ws);
+        hub.leavePresence('lobby', meta.clientId);
+        hub.unsubscribeAll(ws);
+        hub.clearRateBucket(meta.clientId);
+        broadcastLobbySnapshot();
       },
     },
   });
@@ -449,9 +669,12 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
   return {
     server,
     port: server.port,
+    hub,
+    store,
     stop() {
       clearInterval(loop);
       server.stop(true);
+      store.close();
     },
   };
 }
@@ -459,8 +682,10 @@ export function startOnlineServer(port = Number(process.env.PORT || 4173)) {
 if (import.meta.main) {
   const port = Number(process.env.PORT || 4173);
   const { port: boundPort } = startOnlineServer(port);
-  console.log(`[Generals Online] Powered by Home Runtime`);
-  console.log(`  Marketing Site: http://127.0.0.1:${boundPort}/`);
-  console.log(`  Play Online:    http://127.0.0.1:${boundPort}/play`);
-  console.log(`  WebSocket API:  ws://127.0.0.1:${boundPort}/ws`);
+  console.log(`[Generals Online] Powered by Home Runtime + Stacks Realtime`);
+  console.log(`  Marketing Site:    http://127.0.0.1:${boundPort}/`);
+  console.log(`  Play Online:       http://127.0.0.1:${boundPort}/play`);
+  console.log(`  SSE Live Stream:   http://127.0.0.1:${boundPort}/api/stream/lobby`);
+  console.log(`  SQLite Leaderboard:http://127.0.0.1:${boundPort}/api/leaderboard`);
+  console.log(`  WebSocket API:     ws://127.0.0.1:${boundPort}/ws`);
 }
