@@ -20,6 +20,13 @@ pub const map = struct {
     pub const MapData = reader.MapData;
     pub const parse = reader.parse;
 };
+pub const gfx = struct {
+    pub const w3d = @import("gfx/w3d.zig");
+    pub const texture = @import("gfx/texture.zig");
+    pub const camera = @import("gfx/camera.zig");
+    pub const terrain_mesh = @import("gfx/terrain_mesh.zig");
+    pub const asset_cache = @import("gfx/asset_cache.zig");
+};
 
 test {
     _ = math;
@@ -30,4 +37,8 @@ test {
     _ = ini.csf;
     _ = ini.parser;
     _ = map.reader;
+    _ = gfx.w3d;
+    _ = gfx.texture;
+    _ = gfx.camera;
+    _ = gfx.terrain_mesh;
 }

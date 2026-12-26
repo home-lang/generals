@@ -33,11 +33,7 @@ pub fn build(b: *std.Build) void {
         .flags = &[_][]const u8{"-fobjc-arc"},
     });
     generals_mod.addCSourceFile(.{
-        .file = b.path("src/platform/macos_renderer.m"),
-        .flags = &[_][]const u8{"-fobjc-arc"},
-    });
-    generals_mod.addCSourceFile(.{
-        .file = b.path("src/platform/macos_sprite_renderer.m"),
+        .file = b.path("src/platform/macos_metal3d.m"),
         .flags = &[_][]const u8{"-fobjc-arc"},
     });
     generals_mod.addCSourceFile(.{

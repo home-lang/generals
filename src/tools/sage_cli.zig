@@ -335,6 +335,73 @@ fn dumpMapAction(ctx: *cli.BaseCommand.ParseContext) !void {
     try out.flush();
 }
 
+fn auditGfxAction(ctx: *cli.BaseCommand.ParseContext) !void {
+    var out_buf: [8192]u8 = undefined;
+    var fw = std.Io.File.stdout().writerStreaming(g_io, &out_buf);
+    const out = &fw.interface;
+
+    const allocator = ctx.allocator;
+    var loaded_cfg = sage.config.load(allocator, g_io, g_home, g_environ);
+    defer loaded_cfg.deinit();
+
+    var vfs = sage.vfs.Vfs.init(allocator, g_io);
+    defer vfs.deinit();
+    try vfs.mountStandard(
+        .{},
+        g_home,
+        g_env_data_dir,
+        if (loaded_cfg.config.data_dir.len > 0) loaded_cfg.config.data_dir else null,
+    );
+
+    const w3ds = try vfs.listMatching(allocator, "", ".w3d");
+    defer allocator.free(w3ds);
+    var w3d_ok: usize = 0;
+    var total_meshes: usize = 0;
+    var total_verts: usize = 0;
+    var total_tris: usize = 0;
+    var total_pivots: usize = 0;
+    for (w3ds) |wp| {
+        const raw = vfs.readBigSlice(wp) catch continue;
+        var m = sage.gfx.w3d.parse(allocator, raw) catch continue;
+        defer m.deinit();
+        w3d_ok += 1;
+        total_meshes += m.meshes.len;
+        total_pivots += m.pivots.len;
+        for (m.meshes) |mesh| {
+            total_verts += mesh.vertices.len;
+            total_tris += mesh.indices.len / 3;
+        }
+    }
+
+    const dds_list = try vfs.listMatching(allocator, "", ".dds");
+    defer allocator.free(dds_list);
+    var dds_ok: usize = 0;
+    for (dds_list) |dp| {
+        const raw = vfs.readBigSlice(dp) catch continue;
+        var t = sage.gfx.texture.decodeDds(allocator, raw) catch continue;
+        t.deinit();
+        dds_ok += 1;
+    }
+
+    const tga_list = try vfs.listMatching(allocator, "", ".tga");
+    defer allocator.free(tga_list);
+    var tga_ok: usize = 0;
+    for (tga_list) |tp| {
+        const raw = vfs.readBigSlice(tp) catch continue;
+        var t = sage.gfx.texture.decodeTga(allocator, raw) catch continue;
+        t.deinit();
+        tga_ok += 1;
+    }
+
+    try out.print("=== SAGE 3D Graphics Asset Corpus Audit ===\n", .{});
+    try out.print("W3D Models:  {d}/{d} parsed OK ({d} meshes, {d} verts, {d} tris, {d} skeleton pivots)\n", .{
+        w3d_ok, w3ds.len, total_meshes, total_verts, total_tris, total_pivots,
+    });
+    try out.print("DDS Textures:{d}/{d} decoded OK (BC1/BC2/BC3/RGBA8)\n", .{ dds_ok, dds_list.len });
+    try out.print("TGA Textures:{d}/{d} decoded OK (Raw/RLE RGBA8)\n", .{ tga_ok, tga_list.len });
+    try out.flush();
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const allocator = init.gpa;
     g_io = init.io;
@@ -377,6 +444,10 @@ pub fn main(init: std.process.Init) !u8 {
     _ = try dump_map_cmd.addOption(cli.Option.init("data-dir", "data-dir", "Path to folder containing Zero Hour .big archives", .string));
     _ = dump_map_cmd.setAction(dumpMapAction);
     _ = try root.addCommand(dump_map_cmd);
+
+    const audit_gfx_cmd = try cli.BaseCommand.init(allocator, "audit-gfx", "Verify W3D 3D model and DDS/TGA texture decoding across all mounted .big archives");
+    _ = audit_gfx_cmd.setAction(auditGfxAction);
+    _ = try root.addCommand(audit_gfx_cmd);
 
     _ = root.setAction(statusAction);
 
