@@ -68,6 +68,9 @@ const MacOSWindow = extern struct {
     key_f2_pressed: bool,
     key_f3_pressed: bool,
     key_f4_pressed: bool,
+    key_f5_pressed: bool,
+    key_f6_pressed: bool,
+    key_f7_pressed: bool,
     key_plus_pressed: bool,
     key_minus_pressed: bool,
     key_lbracket_pressed: bool,
@@ -105,6 +108,14 @@ const Particle3D = struct {
     life: f32 = 0.0,
     max_life: f32 = 1.0,
     color: [4]f32 = .{ 1, 1, 1, 1 },
+};
+
+const OrderMarker3D = struct {
+    active: bool = false,
+    pos: sage.math.Vec3 = sage.math.Vec3.zero,
+    life: f32 = 0.0,
+    max_life: f32 = 0.65,
+    color: [4]f32 = .{ 0.28, 0.98, 0.42, 0.92 },
 };
 
 const OFFICIAL_MAP_ROTATION = [_][]const u8{
@@ -288,6 +299,10 @@ pub fn main(init: std.process.Init) !void {
     var map_idx: usize = 0;
     var map_arg: []const u8 = OFFICIAL_MAP_ROTATION[0];
     var smoke_frames: u32 = 0;
+    var retail_104: bool = loaded_cfg.config.retail_104;
+    var replay_path_arg: ?[]const u8 = null;
+    var save_at_frame: u32 = 0;
+    var save_to_path: ?[]const u8 = null;
 
     var ai: usize = 1;
     while (ai < args.len) : (ai += 1) {
@@ -300,9 +315,30 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[ai], "--map") and ai + 1 < args.len) {
             ai += 1;
             map_arg = args[ai];
+        } else if ((std.mem.eql(u8, args[ai], "-replay") or std.mem.eql(u8, args[ai], "--replay")) and ai + 1 < args.len) {
+            ai += 1;
+            replay_path_arg = args[ai];
+        } else if ((std.mem.eql(u8, args[ai], "-saveatframe") or std.mem.eql(u8, args[ai], "--save-at-frame")) and ai + 1 < args.len) {
+            ai += 1;
+            save_at_frame = std.fmt.parseInt(u32, args[ai], 10) catch 0;
+        } else if ((std.mem.eql(u8, args[ai], "-saveto") or std.mem.eql(u8, args[ai], "--save-to")) and ai + 1 < args.len) {
+            ai += 1;
+            save_to_path = args[ai];
+        } else if (std.mem.eql(u8, args[ai], "--retail-104")) {
+            retail_104 = true;
         } else if (std.mem.eql(u8, args[ai], "--smoke-test") and ai + 1 < args.len) {
             ai += 1;
             smoke_frames = std.fmt.parseInt(u32, args[ai], 10) catch 60;
+        }
+    }
+
+    // Optional live .rep Observer Playback mode (--replay <file.rep>)!
+    var loaded_replay: ?sage.logic.replay.ReplayData = null;
+    defer if (loaded_replay) |*lr| lr.deinit();
+    if (replay_path_arg) |rp| {
+        loaded_replay = sage.logic.replay.loadFromFile(allocator, io, rp) catch null;
+        if (loaded_replay) |lr| {
+            if (lr.header.map_path.len > 0) map_arg = lr.header.map_path;
         }
     }
 
@@ -353,12 +389,15 @@ pub fn main(init: std.process.Init) !void {
     var map_data = try sage.map.parse(allocator, map_raw);
     defer map_data.deinit();
 
-    // 4. Boot deterministic 30 Hz GameLogic on the real map (supporting all 12 Zero Hour Generals!)
+    // 4. Boot deterministic 30 Hz GameLogic on the real map (supporting all 12 Zero Hour Generals & Patch 1.04p switch!)
     var sim = try logic.GameLogic.init(allocator, &reg, &map_data);
     defer sim.deinit();
-    var p1_general: logic.GeneralKind = .usa_vanilla;
-    var p2_general: logic.GeneralKind = .china_vanilla;
+    sim.patch_104p_enabled = !retail_104;
+    var p1_general: logic.GeneralKind = if (loaded_replay) |lr| lr.header.p1_general else .usa_vanilla;
+    var p2_general: logic.GeneralKind = if (loaded_replay) |lr| lr.header.p2_general else .china_vanilla;
     try sim.startSkirmishWithGenerals(p1_general, p2_general);
+    if (loaded_replay != null) sim.fog_enabled = false; // Observer Mode reveals full battlefield!
+    var replay_cursor: usize = 0;
 
     // 5. Boot native Cocoa Window + Apple Silicon Metal 3D Renderer
     const win_w: u32 = if (loaded_cfg.config.xres >= 800) loaded_cfg.config.xres else 1440;
@@ -430,7 +469,8 @@ pub fn main(init: std.process.Init) !void {
     var show_pause_menu = false;
     var show_help = false;
     var show_intel = false;
-    var game_speed: u32 = 1; // 1x, 2x, 3x via [L]
+    var show_profiler = false;
+    var game_speed: u32 = 1; // 1x..3x live, 1x..8x in --replay Observer Mode!
     var attack_move_mode = false;
     var pending_build_slot: ?u8 = null;
     var drag_selecting = false;
@@ -444,10 +484,13 @@ pub fn main(init: std.process.Init) !void {
     var control_group_lens: [10]usize = @splat(0);
     var particles: [256]Particle3D = @splat(.{});
     var particle_cursor: usize = 0;
+    var order_markers: [16]OrderMarker3D = @splat(.{});
+    var marker_cursor: usize = 0;
     var idle_worker_cycle: usize = 0;
     var toast_buf: [128]u8 = undefined;
     var toast_len: usize = 0;
     var toast_timer: f32 = 0.0;
+    var saved_auto_replay = false;
     const identity_mat: [16]f32 = @bitCast(sage.math.Mat4.identity.cols);
 
     while (!win.should_close) {
@@ -468,7 +511,23 @@ pub fn main(init: std.process.Init) !void {
             show_pause_menu = false;
         }
         if (win.key_l_pressed) {
-            game_speed = if (game_speed >= 3) 1 else game_speed + 1;
+            const max_spd: u32 = if (loaded_replay != null) 8 else 3;
+            game_speed = if (game_speed >= max_spd) 1 else game_speed + 1;
+        }
+        if (win.key_f5_pressed) {
+            sim.pushCommand(.{ .slot = 0, .kind = .set_battle_plan });
+            const msg = std.fmt.bufPrint(&toast_buf, "BATTLE PLAN: {s}", .{sim.players[0].battle_plan.displayName()}) catch "BATTLE PLAN";
+            toast_len = msg.len;
+            toast_timer = 3.0;
+        }
+        if (win.key_f6_pressed) {
+            sim.pushCommand(.{ .slot = 0, .kind = .train_hero });
+            const msg = std.fmt.bufPrint(&toast_buf, "TRAINING FACTION HERO ($1500)", .{}) catch "HERO";
+            toast_len = msg.len;
+            toast_timer = 2.8;
+        }
+        if (win.key_f7_pressed) {
+            show_profiler = !show_profiler;
         }
         if (win.key_slash_pressed) show_help = !show_help;
         if (win.key_i_pressed) show_intel = !show_intel;
@@ -608,6 +667,7 @@ pub fn main(init: std.process.Init) !void {
             }
             try sim.startSkirmishWithGenerals(p1_general, p2_general);
             cache.updateFogTexture(fog_tex_id, &sim.fog_grid);
+            if (smoke_frames == 0) audio_eng.playFactionMusic(p1_general.baseFaction().displayName());
             const msg = std.fmt.bufPrint(&toast_buf, "GENERAL: {s}", .{p1_general.displayName()}) catch "GENERAL SWITCHED";
             toast_len = msg.len;
             toast_timer = 3.2;
@@ -873,7 +933,7 @@ pub fn main(init: std.process.Init) !void {
                             garrison_bld_id = 0;
                             capture_bld_id = 0;
                         } else if ((o.template.is_garrisonable and (o.owner == logic.NEUTRAL_SLOT or o.owner == 0)) or
-                            (o.owner == 0 and std.mem.indexOf(u8, o.template.name, "Tunnel") != null))
+                            (o.owner == 0 and (std.mem.indexOf(u8, o.template.name, "Tunnel") != null or logic.GameLogic.isCombatTransport(o.template))))
                         {
                             best_d2 = d2;
                             garrison_bld_id = o.id;
@@ -881,6 +941,22 @@ pub fn main(init: std.process.Init) !void {
                             capture_bld_id = 0;
                         }
                     }
+
+                    // Spawn crisp 3D tactical order confirmation marker on terrain!
+                    const mcol: [4]f32 = if (enemy_id != 0)
+                        .{ 0.98, 0.25, 0.22, 0.95 }
+                    else if (capture_bld_id != 0 or garrison_bld_id != 0)
+                        .{ 0.25, 0.88, 1.0, 0.95 }
+                    else
+                        .{ 0.28, 0.98, 0.42, 0.92 };
+                    order_markers[marker_cursor % order_markers.len] = .{
+                        .active = true,
+                        .pos = .{ .x = gp.x, .y = gp.y, .z = map_data.sampleHeight(gp.x, gp.y) },
+                        .life = 0.0,
+                        .max_life = 0.65,
+                        .color = mcol,
+                    };
+                    marker_cursor += 1;
 
                     var k: usize = 0;
                     for (sim.objects.items) |o| {
@@ -926,8 +1002,32 @@ pub fn main(init: std.process.Init) !void {
         if (!paused) {
             sim_accum += frame_dt * @as(f32, @floatFromInt(game_speed));
             while (sim_accum >= logic.LOGIC_DT) {
+                // Feed recorded commands when playing back a .rep file in Observer Mode!
+                if (loaded_replay) |lr| {
+                    while (replay_cursor < lr.commands.len and lr.commands[replay_cursor].logic_frame == sim.logic_frame) : (replay_cursor += 1) {
+                        if (lr.commands[replay_cursor].slot == 0) {
+                            sim.pushCommand(lr.commands[replay_cursor]);
+                        }
+                    }
+                    if (sim.logic_frame >= lr.header.total_frames) {
+                        paused = true;
+                        break;
+                    }
+                }
                 sim.step();
                 sim_accum -= logic.LOGIC_DT;
+                // SuperHackers -saveatframe / -saveto automated regression replay export!
+                if (!saved_auto_replay and save_at_frame > 0 and sim.logic_frame >= save_at_frame) {
+                    saved_auto_replay = true;
+                    const out_rep = save_to_path orelse "auto_save.rep";
+                    sage.logic.replay.saveToFile(allocator, io, out_rep, .{
+                        .map_path = map_arg,
+                        .p1_general = p1_general,
+                        .p2_general = p2_general,
+                        .total_frames = sim.logic_frame,
+                        .final_crc = sim.computeLogicCRC(),
+                    }, sim.replay_log.items) catch {};
+                }
                 if (sim.logic_frame % 10 == 0) {
                     cache.updateFogTexture(fog_tex_id, &sim.fog_grid);
                 }
@@ -949,9 +1049,11 @@ pub fn main(init: std.process.Init) !void {
                     }
                 }
                 // Emit rising smoke plumes on damaged units/buildings (<50% HP) & dust trails behind moving vehicles!
+                // SuperHackers PR fix: NEVER emit damage smoke/dust particles for cloaked or fogged enemy units!
                 if (sim.logic_frame % 6 == 0) {
                     for (sim.objects.items) |o| {
                         if (!o.alive or o.owner >= logic.MAX_PLAYERS) continue;
+                        if (o.owner != 0 and (o.cloaked or !sim.isVisibleToPlayer0(o.pos.x, o.pos.y))) continue;
                         if (o.hp < o.max_hp * 0.50) {
                             spawnParticle(&particles, &particle_cursor, .{
                                 .active = true,
@@ -989,6 +1091,11 @@ pub fn main(init: std.process.Init) !void {
             }
             pt.pos = pt.pos.add(pt.vel.scale(frame_dt));
             pt.size += pt.grow * frame_dt;
+        }
+        for (&order_markers) |*om| {
+            if (!om.active) continue;
+            om.life += frame_dt;
+            if (om.life >= om.max_life) om.active = false;
         }
         const interp_alpha = std.math.clamp(sim_accum / logic.LOGIC_DT, 0.0, 1.0);
 
@@ -1220,6 +1327,12 @@ pub fn main(init: std.process.Init) !void {
                 const alpha = pt.color[3] * (1.0 - pt.life / pt.max_life);
                 push3DBillboard(pt.pos, pt.size * 0.5, .{ pt.color[0], pt.color[1], pt.color[2], alpha });
             }
+            for (order_markers) |om| {
+                if (!om.active) continue;
+                const t = om.life / om.max_life;
+                const alpha = om.color[3] * (1.0 - t);
+                push3DRing(om.pos, 6.0 + t * 22.0, 2.2, .{ om.color[0], om.color[1], om.color[2], alpha });
+            }
 
             // 5. Render Authentic Generals Top Bar + Bottom Control Bar (w/ Real HD Cameos & Shaded Radar Minimap!)
             gfx.metal3d_push_hud_rect(0, 0, vw, 30, 0.05, 0.07, 0.10, 0.88);
@@ -1241,6 +1354,36 @@ pub fn main(init: std.process.Init) !void {
                 gfx.metal3d_push_hud_rect(vw * 0.5 - tw * 0.5, 40, tw, 34, 0.06, 0.09, 0.13, 0.92);
                 gfx.metal3d_push_hud_rect(vw * 0.5 - tw * 0.5, 40, tw, 2, 0.30, 0.90, 0.50, 0.95);
                 drawHudText(vw * 0.5 - tw * 0.5 + 16, 50, 1.8, toast_buf[0..toast_len], 0.96, 0.94, 0.72, 1.0);
+            }
+            // SuperHackers Observer HUD when playing back a .rep file (--replay)
+            if (loaded_replay) |lr| {
+                const p1_obs = sim.players[1];
+                gfx.metal3d_push_hud_rect(14, 38, 490, 58, 0.05, 0.07, 0.10, 0.90);
+                gfx.metal3d_push_hud_rect(14, 38, 490, 2, 0.30, 0.78, 1.0, 0.95);
+                var ob0: [120]u8 = undefined;
+                var ob1: [120]u8 = undefined;
+                const o0 = std.fmt.bufPrint(&ob0, "OBS P1 {s}: ${d}  K:{d}  L:{d}  FRAME {d}/{d} ({d}X)", .{ p0.general.displayName(), p0.cash, p0.kills, p0.losses, sim.logic_frame, lr.header.total_frames, game_speed }) catch "";
+                const o1 = std.fmt.bufPrint(&ob1, "OBS P2 {s}: ${d}  K:{d}  L:{d}", .{ p1_obs.general.displayName(), p1_obs.cash, p1_obs.kills, p1_obs.losses }) catch "";
+                drawHudText(24, 46, 1.4, o0, 0.42, 0.78, 1.0, 1.0);
+                drawHudText(24, 68, 1.4, o1, 0.98, 0.46, 0.42, 1.0);
+            }
+            // SuperHackers-Style Engine Telemetry / Performance Profiler Overlay ([F7])
+            if (show_profiler) {
+                const px = vw - 350.0;
+                gfx.metal3d_push_hud_rect(px, 38, 336, 114, 0.04, 0.06, 0.09, 0.90);
+                gfx.metal3d_push_hud_rect(px, 38, 336, 2, 0.25, 0.92, 0.55, 0.95);
+                var pf0: [96]u8 = undefined;
+                var pf1: [96]u8 = undefined;
+                var pf2: [96]u8 = undefined;
+                var pf3: [96]u8 = undefined;
+                const s0 = std.fmt.bufPrint(&pf0, "ENGINE: METAL 3D 2048PCF  {s}", .{if (sim.patch_104p_enabled) "PATCH 1.04P" else "RETAIL 1.04"}) catch "";
+                const s1 = std.fmt.bufPrint(&pf1, "SIM: FR {d}  OBJS {d}  PROJ {d}", .{ sim.logic_frame, sim.objects.items.len, sim.projectiles.items.len }) catch "";
+                const s2 = std.fmt.bufPrint(&pf2, "GPU: MODELS {d}  TEX {d}  PLAN {s}", .{ cache.models_loaded, cache.textures_loaded, p0.battle_plan.displayName() }) catch "";
+                const s3 = std.fmt.bufPrint(&pf3, "CRC: 0x{x:0>16}", .{sim.computeLogicCRC()}) catch "";
+                drawHudText(px + 12, 48, 1.35, s0, 0.38, 0.95, 0.62, 1.0);
+                drawHudText(px + 12, 70, 1.35, s1, 0.88, 0.92, 0.98, 1.0);
+                drawHudText(px + 12, 92, 1.35, s2, 0.86, 0.88, 0.72, 1.0);
+                drawHudText(px + 12, 114, 1.35, s3, 0.65, 0.84, 0.96, 1.0);
             }
 
             // Bottom Control Bar backing
@@ -1369,8 +1512,8 @@ pub fn main(init: std.process.Init) !void {
                 drawHudText(vw * 0.5 - 296, vh * 0.18 + 124, 1.6, "ORDERS:  RMB MOVE/ATK/GARRISON  |  G ATK-MOVE  |  J PATROL  |  K HOLD  |  T SCATTER", 0.88, 0.92, 0.96, 1.0);
                 drawHudText(vw * 0.5 - 296, vh * 0.18 + 158, 1.6, "BASE:    Q/E/Z/C TRAIN (SHIFT=5X, RMB=CANCEL)  |  R REPAIR/RETREAT  |  DEL SELL", 0.88, 0.92, 0.96, 1.0);
                 drawHudText(vw * 0.5 - 296, vh * 0.18 + 192, 1.6, "POWERS:  V SPY SAT  |  N REPAIR  |  B SUPERWEAPON  |  U UNLOAD  |  F FOG  |  M MUTE", 0.88, 0.92, 0.96, 1.0);
-                drawHudText(vw * 0.5 - 296, vh * 0.18 + 226, 1.6, "MATCH:   F1/F2/F3 CYCLE 12 GENERALS  |  F4 SWITCH MAP  |  Y IDLE WORKER  |  O SAVE .REP", 0.88, 0.92, 0.96, 1.0);
-                drawHudText(vw * 0.5 - 296, vh * 0.18 + 264, 1.6, "INTEL:   I SCOREBOARD  |  L SPEED 1X-3X  |  P PAUSE  |  ESC MENU", 0.72, 0.84, 0.94, 1.0);
+                drawHudText(vw * 0.5 - 296, vh * 0.18 + 226, 1.6, "MATCH:   F1-F3 12 GENERALS | F4 MAP | F5 BATTLE PLAN | F6 HERO | F7 PROFILER", 0.88, 0.92, 0.96, 1.0);
+                drawHudText(vw * 0.5 - 296, vh * 0.18 + 264, 1.6, "EXTRA:   Y IDLE DOZER | O SAVE .REP | I INTEL | L SPEED | P PAUSE | ESC MENU", 0.72, 0.84, 0.94, 1.0);
             } else if (show_intel) {
                 gfx.metal3d_push_hud_rect(vw * 0.5 - 270, vh * 0.22, 540, 210, 0.05, 0.07, 0.10, 0.94);
                 gfx.metal3d_push_hud_rect(vw * 0.5 - 270, vh * 0.22, 540, 3, 0.35, 0.78, 0.98, 1.0);

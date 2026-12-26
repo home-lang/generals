@@ -199,19 +199,20 @@ fragment float4 frag_w3d(V3DOut in [[stage_in]],
     float hemi = 0.85 + 0.15 * clamp(N.z, -1.0, 1.0);
     float3 lit = albedo * (u.sun_ambient.rgb * hemi + u.sun_diffuse.rgb * ndotl * sh);
 
-    // Subtle specular sheen for metallic tanks/structures
+    // Subtle specular sheen + Fresnel rim lighting so metallic tanks/structures pop cleanly against terrain
     float3 V = normalize(u.camera_pos.xyz - in.world_pos);
     float3 H = normalize(L + V);
-    float spec = pow(max(dot(N, H), 0.0), 24.0) * 0.15 * sh;
-    lit += u.sun_diffuse.rgb * spec;
+    float spec = pow(max(dot(N, H), 0.0), 28.0) * 0.22 * sh;
+    float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.14;
+    lit += u.sun_diffuse.rgb * spec + u.sun_ambient.rgb * rim;
 
     // SuperHackers decoupled flash tint (guaranteed clean restoration when w == 0)
     lit = mix(lit, u.flash_tint.rgb, u.flash_tint.w);
 
-    // Gentle distance aerial haze
+    // Dynamic GlobalLighting-driven atmospheric distance haze (adapts to desert, winter, and night maps!)
     float dist = length(u.camera_pos.xyz - in.world_pos);
-    float fog = clamp((dist - 1200.0) / 2600.0, 0.0, 0.42);
-    float3 haze = float3(0.76, 0.72, 0.64);
+    float fog = clamp((dist - 1150.0) / 2500.0, 0.0, 0.44);
+    float3 haze = mix(u.sun_ambient.rgb * 1.18, u.sun_diffuse.rgb * 0.86, 0.52);
     return float4(mix(lit, haze, fog), base.a * u.camera_pos.w);
 }
 
@@ -243,8 +244,8 @@ fragment float4 frag_terrain(V3DOut in [[stage_in]],
     }
 
     float dist = length(u.camera_pos.xyz - in.world_pos);
-    float fog = clamp((dist - 1300.0) / 2800.0, 0.0, 0.45);
-    float3 haze = float3(0.76, 0.72, 0.64);
+    float fog = clamp((dist - 1250.0) / 2700.0, 0.0, 0.46);
+    float3 haze = mix(u.sun_ambient.rgb * 1.18, u.sun_diffuse.rgb * 0.86, 0.52);
     return float4(mix(lit, haze, fog), 1.0);
 }
 

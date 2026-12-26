@@ -177,6 +177,16 @@ pub const AudioEngine = struct {
         return clip_ptr;
     }
 
+    pub fn playFactionMusic(self: *AudioEngine, faction_name: []const u8) void {
+        if (std.ascii.eqlIgnoreCase(faction_name, "USA")) {
+            self.playEvent("MusicTrack_USA_01", null, true);
+        } else if (std.ascii.eqlIgnoreCase(faction_name, "China")) {
+            self.playEvent("MusicTrack_CHI_01", null, true);
+        } else {
+            self.playEvent("MusicTrack_GLA_01", null, true);
+        }
+    }
+
     /// Plays a SAGE AudioEvent from SoundEffects.ini / Voice.ini / Eva.ini / Music.ini.
     pub fn playEvent(self: *AudioEngine, event_name: []const u8, world_pos: ?math.Vec3, is_music: bool) void {
         if (self.muted or event_name.len == 0) return;

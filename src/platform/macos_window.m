@@ -67,6 +67,9 @@ typedef struct {
     bool key_f2_pressed;
     bool key_f3_pressed;
     bool key_f4_pressed;
+    bool key_f5_pressed;
+    bool key_f6_pressed;
+    bool key_f7_pressed;
     bool key_plus_pressed;
     bool key_minus_pressed;
     bool key_lbracket_pressed;
@@ -725,6 +728,9 @@ bool macos_window_poll_events(MacOSWindow *window) {
         window->key_f2_pressed = false;
         window->key_f3_pressed = false;
         window->key_f4_pressed = false;
+        window->key_f5_pressed = false;
+        window->key_f6_pressed = false;
+        window->key_f7_pressed = false;
         window->key_plus_pressed = false;
         window->key_minus_pressed = false;
         window->key_lbracket_pressed = false;
@@ -819,7 +825,10 @@ bool macos_window_poll_events(MacOSWindow *window) {
                     if (keyCode == 122) window->key_f1_pressed = true;     // F1 (Command Center)
                     if (keyCode == 120) window->key_f2_pressed = true;     // F2 (Barracks)
                     if (keyCode == 99)  window->key_f3_pressed = true;     // F3 (War Factory)
-                    if (keyCode == 118) window->key_f4_pressed = true;     // F4 (Supply Center)
+                    if (keyCode == 118) window->key_f4_pressed = true;     // F4 (Switch Map)
+                    if (keyCode == 96)  window->key_f5_pressed = true;     // F5 (Cycle Strategy Battle Plan)
+                    if (keyCode == 97)  window->key_f6_pressed = true;     // F6 (Train Faction Hero Unit)
+                    if (keyCode == 98)  window->key_f7_pressed = true;     // F7 (Toggle Telemetry Profiler HUD)
                     if (keyCode == 24 || keyCode == 69) window->key_plus_pressed = true;  // = / + / Numpad +
                     if (keyCode == 27 || keyCode == 78) window->key_minus_pressed = true; // - / Numpad -
                     if (keyCode == 33) window->key_lbracket_pressed = true;               // [ (Volume Down)
