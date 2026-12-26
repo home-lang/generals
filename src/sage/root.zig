@@ -27,6 +27,10 @@ pub const gfx = struct {
     pub const terrain_mesh = @import("gfx/terrain_mesh.zig");
     pub const asset_cache = @import("gfx/asset_cache.zig");
 };
+pub const audio = struct {
+    pub const engine = @import("audio/engine.zig");
+    pub const AudioEngine = engine.AudioEngine;
+};
 
 test {
     _ = math;

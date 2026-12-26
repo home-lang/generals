@@ -8,6 +8,7 @@ pub fn build(b: *std.Build) void {
     const zig_config_dep = b.dependency("zig_config", .{ .target = target, .optimize = optimize });
     const zig_cli_dep = b.dependency("zig_cli", .{ .target = target, .optimize = optimize });
     const zig_err_dep = b.dependency("zig_error_handling", .{ .target = target, .optimize = optimize });
+    const zig_audio_dep = b.dependency("zig_audio", .{ .target = target, .optimize = optimize });
 
     // Core SAGE Engine module (headless, deterministic, zero platform/Metal coupling)
     const sage_mod = b.createModule(.{
@@ -17,6 +18,7 @@ pub fn build(b: *std.Build) void {
     });
     sage_mod.addImport("zig_config", zig_config_dep.module("zig_config"));
     sage_mod.addImport("result", zig_err_dep.module("result"));
+    sage_mod.addImport("audio", zig_audio_dep.module("audio"));
 
     // Main Generals Zero Hour native macOS executable
     const generals_mod = b.createModule(.{
@@ -37,7 +39,7 @@ pub fn build(b: *std.Build) void {
         .flags = &[_][]const u8{"-fobjc-arc"},
     });
     generals_mod.addCSourceFile(.{
-        .file = b.path("src/platform/macos_audio.m"),
+        .file = b.path("src/platform/macos_audio_out.m"),
         .flags = &[_][]const u8{"-fobjc-arc"},
     });
 
@@ -45,7 +47,7 @@ pub fn build(b: *std.Build) void {
     generals_mod.linkFramework("AppKit", .{});
     generals_mod.linkFramework("Metal", .{});
     generals_mod.linkFramework("QuartzCore", .{});
-    generals_mod.linkFramework("AVFoundation", .{});
+    generals_mod.linkFramework("AudioToolbox", .{});
     generals_mod.linkSystemLibrary("objc", .{});
 
     const generals = b.addExecutable(.{

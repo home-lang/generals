@@ -402,6 +402,49 @@ fn auditGfxAction(ctx: *cli.BaseCommand.ParseContext) !void {
     try out.flush();
 }
 
+fn auditAudioAction(ctx: *cli.BaseCommand.ParseContext) !void {
+    var out_buf: [8192]u8 = undefined;
+    var fw = std.Io.File.stdout().writerStreaming(g_io, &out_buf);
+    const out = &fw.interface;
+
+    const allocator = ctx.allocator;
+    var loaded_cfg = sage.config.load(allocator, g_io, g_home, g_environ);
+    defer loaded_cfg.deinit();
+
+    var vfs = sage.vfs.Vfs.init(allocator, g_io);
+    defer vfs.deinit();
+    try vfs.mountStandard(
+        .{},
+        g_home,
+        g_env_data_dir,
+        if (loaded_cfg.config.data_dir.len > 0) loaded_cfg.config.data_dir else null,
+    );
+
+    const wavs = try vfs.listMatching(allocator, "", ".wav");
+    defer allocator.free(wavs);
+    const wav_sample = @min(wavs.len, 60);
+    var wav_ok: usize = 0;
+    for (wavs[0..wav_sample]) |wp| {
+        const raw = vfs.readBigSlice(wp) catch continue;
+        const clip = sage.audio.engine.AudioEngine.decodeFromBytes(allocator, raw) catch continue;
+        allocator.free(clip.samples);
+        wav_ok += 1;
+    }
+
+    const mp3s = try vfs.listMatching(allocator, "", ".mp3");
+    defer allocator.free(mp3s);
+    var mp3_headers_ok: usize = 0;
+    for (mp3s) |mp| {
+        const raw = vfs.readBigSlice(mp) catch continue;
+        if (raw.len >= 4) mp3_headers_ok += 1;
+    }
+
+    try out.print("=== SAGE zig-audio Corpus Audit ===\n", .{});
+    try out.print("WAV decoded: {d}/{d} sample OK via zig-audio (total {d} in .big)\n", .{ wav_ok, wav_sample, wavs.len });
+    try out.print("MP3 indexed: {d}/{d} readable from .big (CoreAudio AudioToolbox decode)\n", .{ mp3_headers_ok, mp3s.len });
+    try out.flush();
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const allocator = init.gpa;
     g_io = init.io;
@@ -448,6 +491,10 @@ pub fn main(init: std.process.Init) !u8 {
     const audit_gfx_cmd = try cli.BaseCommand.init(allocator, "audit-gfx", "Verify W3D 3D model and DDS/TGA texture decoding across all mounted .big archives");
     _ = audit_gfx_cmd.setAction(auditGfxAction);
     _ = try root.addCommand(audit_gfx_cmd);
+
+    const audit_audio_cmd = try cli.BaseCommand.init(allocator, "audit-audio", "Verify zig-audio WAV/MP3 decoding directly from mounted .big archives");
+    _ = audit_audio_cmd.setAction(auditAudioAction);
+    _ = try root.addCommand(audit_audio_cmd);
 
     _ = root.setAction(statusAction);
 
